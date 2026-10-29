@@ -535,7 +535,14 @@ class FeedApiTests(TestCase):
         self.assertContains(response, f'data-modal-open="{modal_id}"')
         self.assertContains(response, f'id="{modal_id}"')
         self.assertContains(response, 'role="dialog"')
-        self.assertContains(response, "Ya, hapus")
+        self.assertContains(response, "Batal")
+        self.assertContains(response, "Iya, hapus")
+        self.assertContains(response, 'data-variant="neutral"')
+        self.assertContains(response, 'data-variant="danger"')
+        self.assertContains(
+            response,
+            "display: flex; align-items: center; justify-content: center;",
+        )
         self.assertNotContains(response, "onsubmit=")
         self.assertNotContains(
             response, f'action="{reverse("feeds:delete", args=(self.post.pk,))}"'
@@ -574,6 +581,12 @@ class FeedApiTests(TestCase):
             )
             self.assertContains(
                 response, f'data-modal-open="delete-post-modal-{post.pk}"'
+            )
+            self.assertContains(response, "Batal")
+            self.assertContains(response, "Iya, hapus")
+            self.assertContains(
+                response,
+                "display: flex; align-items: center; justify-content: center;",
             )
 
         deleted = self.client.post(
