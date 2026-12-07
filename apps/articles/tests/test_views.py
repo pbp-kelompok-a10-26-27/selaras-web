@@ -670,6 +670,244 @@ class ArticleReadAPITests(APITestCase):
     def finish(self, article):
         return self.client.post(f"{self.base_url}{article.slug}/finished/")
 
+    def article_payload(self, **overrides):
+        return {
+            "title": "My new article",
+            "content": "A new article body",
+            "category": self.category.pk,
+            **overrides,
+        }
+
+    def test_mine_lists_only_owned_articles_and_counts_all_statuses_when_filtered(self):
+        url = f"{self.base_url}mine/"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.authenticate(self.member)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {item["id"] for item in response.json()["results"]},
+            {article.pk for article in self.private_articles.values()},
+        )
+        counts = {"DRAFT": 1, "PENDING": 1, "REJECTED": 1, "PUBLISHED": 0}
+        self.assertEqual(response.json()["counts"], counts)
+        filtered = self.client.get(url, {"status": "REJECTED"}).json()
+        self.assertEqual([item["status"] for item in filtered["results"]], ["REJECTED"])
+        self.assertEqual(filtered["counts"], counts)
+        self.assertEqual(self.client.get(url, {"status": "invalid"}).status_code, 400)
+        self.authenticate(self.admin)
+        self.assertEqual(
+            {item["id"] for item in self.client.get(url).json()["results"]},
+            {self.other_draft.pk, self.published.pk},
+        )
+
+    def test_member_creates_edits_and_deletes_own_article(self):
+        self.authenticate(self.member)
+        response = self.client.post(
+            self.base_url,
+            self.article_payload(
+                summary="Intro",
+                tags=[self.tag.pk],
+                new_tags="compost, Soil Care",
+                author=self.admin.pk,
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        article = Article.objects.get(pk=response.json()["id"])
+        self.assertEqual(article.author, self.member)
+        self.assertEqual(article.status, Article.Status.DRAFT)
+        self.assertEqual(
+            set(article.tags.values_list("slug", flat=True)), {"compost", "soil-care"}
+        )
+        url = f"{self.base_url}{article.slug}/"
+        response = self.client.patch(url, {"title": "Renamed article"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["slug"], "renamed-article")
+        self.assertEqual(response.json()["summary"], "Intro")
+        self.assertEqual(len(response.json()["tags"]), 2)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+        url = f"{self.base_url}renamed-article/"
+        response = self.client.put(
+            url, self.article_payload(title="Renamed article"), format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["summary"], "")
+        self.assertEqual(response.json()["tags"], [])
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertFalse(Article.objects.filter(pk=article.pk).exists())
+
+    def test_write_permissions_for_guest_and_member(self):
+        self.assertEqual(self.client.post(self.base_url, {}).status_code, 401)
+        for method in (self.client.put, self.client.patch, self.client.delete):
+            self.assertEqual(
+                method(f"{self.base_url}{self.published.slug}/").status_code, 401
+            )
+        self.authenticate(self.member)
+        for article in (self.published, self.other_draft):
+            url = f"{self.base_url}{article.slug}/"
+            self.assertEqual(
+                self.client.patch(url, {"title": "Forbidden"}).status_code, 403
+            )
+            self.assertEqual(self.client.delete(url).status_code, 403)
+        owned = self.private_articles[Article.Status.DRAFT]
+        Article.objects.filter(pk=owned.pk).update(status=Article.Status.PUBLISHED)
+        url = f"{self.base_url}{owned.slug}/"
+        self.assertEqual(
+            self.client.patch(url, {"title": "Forbidden"}).status_code, 403
+        )
+        self.assertEqual(self.client.delete(url).status_code, 403)
+
+    def test_member_submission_records_timestamp_and_never_publishes_directly(self):
+        self.authenticate(self.member)
+        response = self.client.post(
+            self.base_url, self.article_payload(status="PUBLISHED"), format="json"
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        article = Article.objects.get(pk=response.json()["id"])
+        self.assertEqual(article.status, Article.Status.PENDING)
+        self.assertIsNone(article.published_at)
+        self.assertIsNotNone(article.submitted_at)
+        submitted_at = article.submitted_at
+        url = f"{self.base_url}{article.slug}/"
+        self.assertEqual(self.client.patch(url, {"status": "PENDING"}).status_code, 200)
+        article.refresh_from_db()
+        self.assertEqual(article.submitted_at, submitted_at)
+        rejected = self.private_articles[Article.Status.REJECTED]
+        response = self.client.patch(
+            f"{self.base_url}{rejected.slug}/", {"status": "PUBLISHED"}
+        )
+        self.assertEqual(response.json()["status"], "PENDING")
+        self.assertIsNotNone(response.json()["submitted_at"])
+        self.assertIsNone(response.json()["published_at"])
+
+    def test_admin_can_publish_draft_and_manage_articles_of_other_users(self):
+        self.authenticate(self.admin)
+        created = self.client.post(
+            self.base_url, self.article_payload(status="PUBLISHED"), format="json"
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.json()["status"], "PUBLISHED")
+        self.assertIsNotNone(created.json()["published_at"])
+        draft = self.private_articles[Article.Status.DRAFT]
+        url = f"{self.base_url}{draft.slug}/"
+        published = self.client.patch(url, {"status": "PUBLISHED"})
+        self.assertEqual(published.status_code, 200, published.data)
+        published_at = published.json()["published_at"]
+        self.assertIsNotNone(published_at)
+        self.assertEqual(published.json()["status"], "PUBLISHED")
+        edited = self.client.patch(url, {"summary": "Updated"}).json()
+        self.assertEqual(edited["published_at"], published_at)
+        drafted = self.client.patch(url, {"status": "DRAFT"}).json()
+        self.assertEqual(drafted["status"], "DRAFT")
+        self.assertIsNone(drafted["published_at"])
+        draft.refresh_from_db()
+        self.assertEqual(draft.author, self.member)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+
+    def test_write_validation_rejects_invalid_fields_and_image(self):
+        self.authenticate(self.member)
+        for overrides, field in (
+            ({"title": " "}, "title"),
+            ({"title": "a" * 201}, "title"),
+            ({"content": ""}, "content"),
+            ({"category": 99999}, "category"),
+            ({"tags": [99999]}, "tags"),
+            ({"new_tags": "Soil, soil"}, "new_tags"),
+            ({"status": "invalid"}, "status"),
+        ):
+            with self.subTest(field=field):
+                response = self.client.post(
+                    self.base_url, self.article_payload(**overrides), format="json"
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.json())
+        response = self.client.post(
+            self.base_url,
+            self.article_payload(image=SimpleUploadedFile("bad.png", b"not an image")),
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("image", response.json())
+        self.assertFalse(Article.objects.filter(title="My new article").exists())
+
+    def test_multipart_image_replacement_clear_and_delete_clean_storage(self):
+        self.authenticate(self.member)
+        image_data = BytesIO()
+        Image.new("RGB", (3, 3)).save(image_data, format="PNG")
+
+        def upload(name):
+            return SimpleUploadedFile(
+                name, image_data.getvalue(), content_type="image/png"
+            )
+
+        with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            bad = self.client.post(
+                self.base_url,
+                self.article_payload(image=upload("wrong.jpg")),
+                format="multipart",
+            )
+            self.assertEqual(bad.status_code, 400)
+            created = self.client.post(
+                self.base_url,
+                self.article_payload(image=upload("first.png"), tags=[self.tag.pk]),
+                format="multipart",
+            )
+            self.assertEqual(created.status_code, 201, created.data)
+            article = Article.objects.get(pk=created.json()["id"])
+            self.assertEqual(list(article.tags.all()), [self.tag])
+            original_path = Path(article.image.path)
+            self.assertTrue(original_path.exists())
+            url = f"{self.base_url}{article.slug}/"
+            with patch(
+                "apps.articles.serializers.add_new_tags",
+                side_effect=RuntimeError("Simulated failure saving tags"),
+            ):
+                with self.assertRaisesMessage(
+                    RuntimeError, "Simulated failure saving tags"
+                ):
+                    self.client.patch(
+                        url,
+                        {"image": upload("rolled-back.png"), "summary": "Unsaved"},
+                        format="multipart",
+                    )
+            article.refresh_from_db()
+            self.assertEqual(article.summary, "")
+            self.assertEqual(Path(article.image.path), original_path)
+            self.assertTrue(original_path.exists())
+            self.assertFalse((original_path.parent / "rolled-back.png").exists())
+
+            with self.captureOnCommitCallbacks(execute=True):
+                changed = self.client.patch(
+                    url, {"image": upload("replacement.png")}, format="multipart"
+                )
+            self.assertEqual(changed.status_code, 200, changed.data)
+            article.refresh_from_db()
+            replacement_path = Path(article.image.path)
+            self.assertTrue(replacement_path.exists())
+            self.assertFalse(original_path.exists())
+
+            with self.captureOnCommitCallbacks(execute=True):
+                cleared = self.client.patch(
+                    url, {"clear_image": True}, format="multipart"
+                )
+            self.assertEqual(cleared.status_code, 200, cleared.data)
+            self.assertIsNone(cleared.json()["image_url"])
+            self.assertFalse(replacement_path.exists())
+
+            self.assertEqual(
+                self.client.patch(
+                    url, {"image": upload("last.png")}, format="multipart"
+                ).status_code,
+                200,
+            )
+            article.refresh_from_db()
+            last_path = Path(article.image.path)
+            self.assertTrue(last_path.exists())
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(self.client.delete(url).status_code, 204)
+            self.assertFalse(last_path.exists())
+
     def test_guest_cannot_finish_article_or_access_reader_stats(self):
         self.assertEqual(self.finish(self.published).status_code, 401)
         self.assertEqual(self.client.get(f"{self.base_url}stats/").status_code, 401)
@@ -958,4 +1196,3 @@ class ArticleReadAPITests(APITestCase):
         self.assertEqual(
             self.client.post(f"{self.base_url}detail/tags/", {}).status_code, 405
         )
-        self.assertEqual(self.client.post(self.base_url, {}).status_code, 405)

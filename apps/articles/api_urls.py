@@ -6,6 +6,7 @@ from .api_views import (
     ArticleDetailAPIView,
     ArticleFinishedAPIView,
     ArticleListAPIView,
+    ArticleMineAPIView,
     ArticleReaderStatsAPIView,
     ArticleTagListAPIView,
 )
@@ -26,6 +27,7 @@ urlpatterns = [
     path("categories/", ArticleCategoryListAPIView.as_view(), name="category-list"),
     path("tags/", ArticleTagListAPIView.as_view(), name="tag-list"),
     path("stats/", ArticleReaderStatsAPIView.as_view(), name="reader-stats"),
+    path("mine/", ArticleMineAPIView.as_view(), name="article-mine"),
     path("detail/finished/", detail_finished_route),
     path(
         "<slug:slug>/finished/",

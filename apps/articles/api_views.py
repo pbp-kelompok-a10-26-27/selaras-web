@@ -1,8 +1,9 @@
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,9 +16,12 @@ from .serializers import (
     ArticleCategorySerializer,
     ArticleDetailSerializer,
     ArticleListSerializer,
+    ArticleMineSerializer,
+    ArticleWriteResultSerializer,
+    ArticleWriteSerializer,
     TagSerializer,
 )
-from .services import with_reads
+from .services import can_edit, delete_image, with_reads
 
 
 class ArticleReadAPIView(generics.GenericAPIView):
@@ -36,10 +40,30 @@ class ArticleReadAPIView(generics.GenericAPIView):
 
 
 class ArticleListAPIView(ArticleReadAPIView, generics.ListAPIView):
+    http_method_names = ["get", "post", "head", "options"]
     queryset = Article.objects.select_related("category", "author").prefetch_related(
         "tags"
     )
     serializer_class = ArticleListSerializer
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return ArticleWriteSerializer
+        return super().get_serializer_class()
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        article = serializer.save()
+        result = ArticleWriteResultSerializer(
+            article, context=self.get_serializer_context()
+        )
+        return Response(result.data, status=status.HTTP_201_CREATED)
 
     def get_queryset(self):
         filters = get_query_params(
@@ -73,9 +97,52 @@ class ArticleListAPIView(ArticleReadAPIView, generics.ListAPIView):
 
 
 class ArticleDetailAPIView(ArticleReadAPIView, generics.RetrieveAPIView):
+    http_method_names = ["get", "put", "patch", "delete", "head", "options"]
     queryset = ArticleListAPIView.queryset
     serializer_class = ArticleDetailSerializer
     lookup_field = "slug"
+
+    def get_permissions(self):
+        if self.request.method in ("PUT", "PATCH", "DELETE"):
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
+    def get_serializer_class(self):
+        if self.request.method in ("PUT", "PATCH"):
+            return ArticleWriteSerializer
+        return super().get_serializer_class()
+
+    def get_article_for_write(self, slug):
+        article = get_object_or_404(Article.objects.select_for_update(), slug=slug)
+        if not can_edit(self.request.user, article):
+            raise PermissionDenied()
+        return article
+
+    @transaction.atomic
+    def put(self, request, slug):
+        article = self.get_article_for_write(slug)
+        serializer = self.get_serializer(
+            article, data=request.data, partial=request.method == "PATCH"
+        )
+        serializer.is_valid(raise_exception=True)
+        article = serializer.save()
+        article = with_reads(self.queryset.all(), request.user).get(pk=article.pk)
+        return Response(
+            ArticleWriteResultSerializer(
+                article, context=self.get_serializer_context()
+            ).data
+        )
+
+    patch = put
+
+    @transaction.atomic
+    def delete(self, request, slug):
+        article = self.get_article_for_write(slug)
+        image = article.image
+        article.delete()
+        if image:
+            transaction.on_commit(lambda: delete_image(image))
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def get_queryset(self):
         user = self.request.user
@@ -86,6 +153,28 @@ class ArticleDetailAPIView(ArticleReadAPIView, generics.RetrieveAPIView):
         if user.is_authenticated:
             visible |= Q(author=user)
         return articles.filter(visible)
+
+
+class ArticleMineAPIView(ArticleReadAPIView, generics.ListAPIView):
+    permission_classes = [IsAuthenticated]
+    queryset = ArticleListAPIView.queryset
+    serializer_class = ArticleMineSerializer
+
+    def list(self, request, *args, **kwargs):
+        articles = self.get_queryset().filter(author=request.user)
+        article_status = get_query_params(request, ("status",))["filters"].get("status")
+        if article_status and article_status not in Article.Status.values:
+            raise ValidationError({"status": "Status artikel tidak dikenal."})
+        counts = dict.fromkeys(Article.Status.values, 0)
+        counts.update(
+            articles.order_by().values_list("status").annotate(total=Count("pk"))
+        )
+        if article_status:
+            articles = articles.filter(status=article_status)
+        articles = with_reads(articles, request.user).order_by("-updated_at", "-id")
+        return Response(
+            {"results": self.get_serializer(articles, many=True).data, "counts": counts}
+        )
 
 
 class ArticleTaxonomyListAPIView(ArticleReadAPIView, generics.ListAPIView):

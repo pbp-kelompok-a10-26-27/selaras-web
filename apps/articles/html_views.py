@@ -1,4 +1,3 @@
-import logging
 from functools import wraps
 from urllib.parse import urlencode
 
@@ -20,16 +19,19 @@ from apps.notifications.services import Kind, display_name, notify, notify_admin
 
 from .forms import ArticleForm, CategoryForm
 from .models import Article, ArticleCategory, ArticleRead, Tag
-from .services import with_reads
-
-logger = logging.getLogger(__name__)
+from .services import (
+    add_new_tags,
+    apply_status,
+    can_edit,
+    chosen_status,
+    delete_image,
+    with_reads,
+)
 
 _FILTER_KEYS = ("search", "category", "tag", "status", "page_size")
 Status = Article.Status
 # Statuses an admin can filter the list by
 ADMIN_STATUSES = (Status.PUBLISHED, Status.PENDING, Status.DRAFT, Status.REJECTED)
-# Statuses in which the author (not an admin) may still edit or delete
-AUTHOR_EDITABLE = (Status.DRAFT, Status.PENDING, Status.REJECTED)
 
 
 def _admin_required(view_func):
@@ -66,16 +68,6 @@ def _visible_articles(request, status):
     if not is_admin(request.user):
         return articles.filter(status=Status.PUBLISHED)
     return articles.filter(status=status)
-
-
-def can_edit(user, article):
-    if is_admin(user):
-        return True
-    return (
-        user.is_authenticated
-        and article.author_id == user.pk
-        and article.status in AUTHOR_EDITABLE
-    )
 
 
 def article_html_list(request):
@@ -248,37 +240,6 @@ def article_mark_read(request, slug):
     )
 
 
-def _chosen_status(request, article=None):
-    """What the submit button asked for, limited to what this user may do.
-
-    Admins publish directly; everyone else saves a draft or sends it for review.
-    """
-    wanted = request.POST.get("status", Status.DRAFT)
-    if is_admin(request.user):
-        return wanted if wanted in (Status.DRAFT, Status.PUBLISHED) else Status.DRAFT
-    return (
-        Status.PENDING
-        if wanted in (Status.PENDING, Status.PUBLISHED)
-        else (Status.DRAFT)
-    )
-
-
-def _apply_status(request, article, old_status=None):
-    """Set publish/review timestamps for the new status; returns what happened."""
-    now = timezone.now()
-    if article.status == Status.PUBLISHED:
-        if old_status != Status.PUBLISHED or not article.published_at:
-            article.published_at = now
-        return "published"
-    article.published_at = None
-    if article.status == Status.PENDING:
-        if old_status != Status.PENDING:
-            article.submitted_at = now
-            return "submitted"
-        return "pending"
-    return "draft"
-
-
 def _after_save(request, article, outcome):
     detail_url = reverse("articles:html-detail", args=(article.slug,))
     if outcome == "submitted":
@@ -309,11 +270,13 @@ def article_html_create(request):
             with transaction.atomic():
                 article = form.save(commit=False)
                 article.author = request.user
-                article.status = _chosen_status(request)
-                outcome = _apply_status(request, article)
+                article.status = chosen_status(
+                    request.user, request.POST.get("status", Status.DRAFT)
+                )
+                outcome = apply_status(article)
                 article.save()
                 form.save_m2m()
-                _add_new_tags(article, form.cleaned_data["new_tags"])
+                add_new_tags(article, form.cleaned_data["new_tags"])
             return _after_save(request, article, outcome)
     else:
         form = ArticleForm()
@@ -339,16 +302,18 @@ def article_html_update(request, slug):
             image_changed = "image" in form.changed_data and bool(old_image)
             with transaction.atomic():
                 article = form.save(commit=False)
-                article.status = _chosen_status(request, article)
-                outcome = _apply_status(request, article, old_status)
+                article.status = chosen_status(
+                    request.user, request.POST.get("status", Status.DRAFT)
+                )
+                outcome = apply_status(article, old_status)
                 article.save()
                 form.save_m2m()
-                _add_new_tags(article, form.cleaned_data["new_tags"])
+                add_new_tags(article, form.cleaned_data["new_tags"])
 
             if image_changed and (
                 not article.image or old_image.name != article.image.name
             ):
-                _delete_image(old_image)
+                delete_image(old_image)
             return _after_save(request, article, outcome)
     else:
         form = ArticleForm(instance=article)
@@ -368,7 +333,7 @@ def article_html_delete(request, slug):
         raise PermissionDenied
     image = article.image
     article.delete()
-    _delete_image(image)
+    delete_image(image)
     messages.success(request, "Artikel berhasil dihapus.")
     if is_admin(request.user):
         return redirect(safe_next_url(request, reverse("articles:html-list")))
@@ -525,19 +490,3 @@ def category_manage(request):
         "articles/categories.html",
         {"categories": categories, "form": form, "editing": editing},
     )
-
-
-def _add_new_tags(article, names):
-    for name in names:
-        tag = Tag.objects.filter(name__iexact=name).first()
-        if tag is None:
-            tag = Tag.objects.create(name=name)
-        article.tags.add(tag)
-
-
-def _delete_image(image):
-    if image:
-        try:
-            image.delete(save=False)
-        except Exception:
-            logger.exception("Failed to remove article image %s", image.name)

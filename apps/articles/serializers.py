@@ -1,7 +1,16 @@
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
 
+from .forms import parse_new_tags, validate_article_image
 from .models import Article, ArticleCategory, Tag
-from .services import with_reads
+from .services import (
+    add_new_tags,
+    apply_status,
+    chosen_status,
+    delete_image,
+    with_reads,
+)
 
 
 class ArticleCategorySerializer(serializers.ModelSerializer):
@@ -74,3 +83,92 @@ class ArticleDetailSerializer(ArticleListSerializer):
         return ArticleListSerializer(
             with_reads(related, user), many=True, context=self.context
         ).data
+
+
+class ArticleMineSerializer(ArticleListSerializer):
+    class Meta(ArticleListSerializer.Meta):
+        fields = ArticleListSerializer.Meta.fields + [
+            "status",
+            "submitted_at",
+            "updated_at",
+        ]
+
+
+class ArticleWriteSerializer(serializers.Serializer):
+    title = serializers.CharField(max_length=200)
+    summary = serializers.CharField(allow_blank=True, default="")
+    content = serializers.CharField()
+    category = serializers.PrimaryKeyRelatedField(
+        queryset=ArticleCategory.objects.all()
+    )
+    tags = serializers.ListField(
+        child=serializers.PrimaryKeyRelatedField(queryset=Tag.objects.all()),
+        default=list,
+    )
+    new_tags = serializers.CharField(allow_blank=True, required=False)
+    image = serializers.ImageField(allow_null=True, required=False)
+    clear_image = serializers.BooleanField(required=False)
+    status = serializers.ChoiceField(choices=Article.Status.choices, required=False)
+
+    def validate_new_tags(self, value):
+        try:
+            return parse_new_tags(value)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.messages) from error
+
+    def validate_image(self, value):
+        try:
+            return validate_article_image(value)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.messages) from error
+
+    def validate(self, attrs):
+        if attrs.get("clear_image") and attrs.get("image"):
+            raise serializers.ValidationError(
+                {"image": "Pilih unggah atau hapus gambar."}
+            )
+        return attrs
+
+    def create(self, validated_data):
+        return self._save_article(
+            Article(author=self.context["request"].user), validated_data
+        )
+
+    def update(self, instance, validated_data):
+        return self._save_article(instance, validated_data)
+
+    def _save_article(self, article, data):
+        user = self.context["request"].user
+        old_status, old_image = article.status, article.image
+        wanted = data.pop("status", None)
+        tags = data.pop("tags", None)
+        new_tags = data.pop("new_tags", [])
+        if data.pop("clear_image", False) or (
+            "image" in data and data["image"] is None
+        ):
+            data["image"] = ""
+        for field, value in data.items():
+            setattr(article, field, value)
+        if wanted is not None:
+            article.status = chosen_status(user, wanted)
+            apply_status(article, old_status)
+
+        try:
+            with transaction.atomic():
+                article.save()
+                if tags is not None:
+                    article.tags.set(tags)
+                add_new_tags(article, new_tags)
+        except Exception:
+            image = article.image
+            if image and image != old_image and image._committed:
+                delete_image(image)
+            raise
+        if old_image and old_image != article.image:
+            transaction.on_commit(lambda: delete_image(old_image))
+        return article
+
+
+class ArticleWriteResultSerializer(ArticleMineSerializer):
+    class Meta(ArticleMineSerializer.Meta):
+        fields = ArticleMineSerializer.Meta.fields + ["content"]

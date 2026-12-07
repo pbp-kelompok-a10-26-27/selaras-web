@@ -8,6 +8,58 @@ from PIL import Image, UnidentifiedImageError
 from .models import Article, ArticleCategory, Tag
 
 
+def parse_new_tags(raw_names):
+    names = [name.strip() for name in raw_names.split(",") if name.strip()]
+    if any(len(name) > 100 for name in names):
+        raise ValidationError("Setiap nama tag maksimal 100 karakter.")
+    if len({name.casefold() for name in names}) != len(names):
+        raise ValidationError("Nama tag baru tidak boleh berulang.")
+    return names
+
+
+def validate_article_image(upload):
+    if not isinstance(upload, UploadedFile):
+        return upload
+
+    if upload.size > 5 * 1024 * 1024:
+        raise ValidationError("Ukuran gambar maksimal 5 MB.")
+
+    allowed_extensions = {
+        "JPEG": {".jpg", ".jpeg"},
+        "PNG": {".png"},
+        "WEBP": {".webp"},
+        "GIF": {".gif"},
+    }
+    try:
+        upload.seek(0)
+        with Image.open(upload) as image:
+            image_format = image.format
+            width, height = image.size
+            image.verify()
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        Image.DecompressionBombError,
+    ) as error:
+        raise ValidationError(
+            "Unggah gambar JPEG, PNG, WEBP, atau GIF yang valid."
+        ) from error
+    finally:
+        upload.seek(0)
+
+    extension = Path(upload.name).suffix.lower()
+    if (
+        image_format not in allowed_extensions
+        or extension not in allowed_extensions[image_format]
+        or width * height > 20_000_000
+    ):
+        raise ValidationError(
+            "Gunakan JPEG, PNG, WEBP, atau GIF maksimal 20 megapiksel."
+        )
+    return upload
+
+
 class ArticleForm(forms.ModelForm):
     image = forms.ImageField(
         required=False,
@@ -74,56 +126,10 @@ class ArticleForm(forms.ModelForm):
         return ""
 
     def clean_new_tags(self):
-        raw_names = self.cleaned_data.get("new_tags", "")
-        names = [name.strip() for name in raw_names.split(",") if name.strip()]
-        if any(len(name) > 100 for name in names):
-            raise ValidationError("Setiap nama tag maksimal 100 karakter.")
-        if len({name.casefold() for name in names}) != len(names):
-            raise ValidationError("Nama tag baru tidak boleh berulang.")
-        return names
+        return parse_new_tags(self.cleaned_data.get("new_tags", ""))
 
     def clean_image(self):
-        upload = self.cleaned_data.get("image")
-        if not isinstance(upload, UploadedFile):
-            return upload
-
-        if upload.size > 5 * 1024 * 1024:
-            raise ValidationError("Ukuran gambar maksimal 5 MB.")
-
-        allowed_extensions = {
-            "JPEG": {".jpg", ".jpeg"},
-            "PNG": {".png"},
-            "WEBP": {".webp"},
-            "GIF": {".gif"},
-        }
-        try:
-            upload.seek(0)
-            with Image.open(upload) as image:
-                image_format = image.format
-                width, height = image.size
-                image.verify()
-        except (
-            UnidentifiedImageError,
-            OSError,
-            ValueError,
-            Image.DecompressionBombError,
-        ) as error:
-            raise ValidationError(
-                "Unggah gambar JPEG, PNG, WEBP, atau GIF yang valid."
-            ) from error
-        finally:
-            upload.seek(0)
-
-        extension = Path(upload.name).suffix.lower()
-        if (
-            image_format not in allowed_extensions
-            or extension not in allowed_extensions[image_format]
-            or width * height > 20_000_000
-        ):
-            raise ValidationError(
-                "Gunakan JPEG, PNG, WEBP, atau GIF maksimal 20 megapiksel."
-            )
-        return upload
+        return validate_article_image(self.cleaned_data.get("image"))
 
 
 class CategoryForm(forms.ModelForm):
