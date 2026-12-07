@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from .models import Article, ArticleCategory, Tag
+from .services import with_reads
 
 
 class ArticleCategorySerializer(serializers.ModelSerializer):
@@ -20,6 +21,7 @@ class ArticleListSerializer(serializers.ModelSerializer):
     tags = TagSerializer(many=True, read_only=True)
     author_name = serializers.CharField(source="author.display_name", read_only=True)
     image_url = serializers.SerializerMethodField()
+    read_by_me = serializers.BooleanField(read_only=True, default=False)
 
     class Meta:
         model = Article
@@ -33,6 +35,7 @@ class ArticleListSerializer(serializers.ModelSerializer):
             "author_name",
             "image_url",
             "published_at",
+            "read_by_me",
         ]
 
     def get_image_url(self, obj):
@@ -67,4 +70,7 @@ class ArticleDetailSerializer(ArticleListSerializer):
             .prefetch_related("tags")
             .order_by("-published_at", "-id")[:3]
         )
-        return ArticleListSerializer(related, many=True, context=self.context).data
+        user = getattr(self.context.get("request"), "user", None)
+        return ArticleListSerializer(
+            with_reads(related, user), many=True, context=self.context
+        ).data

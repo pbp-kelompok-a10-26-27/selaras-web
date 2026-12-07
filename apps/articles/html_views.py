@@ -7,7 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, ProtectedError, Q
+from django.db.models import Count, ProtectedError, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -20,6 +20,7 @@ from apps.notifications.services import Kind, display_name, notify, notify_admin
 
 from .forms import ArticleForm, CategoryForm
 from .models import Article, ArticleCategory, ArticleRead, Tag
+from .services import with_reads
 
 logger = logging.getLogger(__name__)
 
@@ -57,19 +58,11 @@ def _list_url(request, **overrides):
     return f"{base_url}?{query}" if query else base_url
 
 
-def _with_reads(articles, user):
-    if not user.is_authenticated:
-        return articles
-    return articles.annotate(
-        read_by_me=Exists(ArticleRead.objects.filter(article=OuterRef("pk"), user=user))
-    )
-
-
 def _visible_articles(request, status):
     articles = Article.objects.select_related("category", "author").prefetch_related(
         "tags"
     )
-    articles = _with_reads(articles, request.user)
+    articles = with_reads(articles, request.user)
     if not is_admin(request.user):
         return articles.filter(status=Status.PUBLISHED)
     return articles.filter(status=status)
@@ -207,7 +200,7 @@ def article_html_detail(request, slug):
     articles = Article.objects.select_related(
         "category", "author", "reviewed_by"
     ).prefetch_related("tags")
-    articles = _with_reads(articles, request.user)
+    articles = with_reads(articles, request.user)
     admin = is_admin(request.user)
     if not admin:
         visible = Q(status=Status.PUBLISHED)

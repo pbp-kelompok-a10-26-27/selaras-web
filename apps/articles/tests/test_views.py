@@ -6,8 +6,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import Client, TestCase, override_settings
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from PIL import Image
 from rest_framework.authtoken.models import Token
@@ -15,6 +17,7 @@ from rest_framework.test import APITestCase
 
 from apps.accounts.models import User
 from apps.articles.models import Article, ArticleCategory, ArticleRead, Tag
+from apps.challenges.models import Challenge, ChallengeParticipation
 
 
 class ArticleAPITests(TestCase):
@@ -664,6 +667,123 @@ class ArticleReadAPITests(APITestCase):
     def detail(self, article):
         return self.client.get(f"{self.base_url}{article.slug}/")
 
+    def finish(self, article):
+        return self.client.post(f"{self.base_url}{article.slug}/finished/")
+
+    def test_guest_cannot_finish_article_or_access_reader_stats(self):
+        self.assertEqual(self.finish(self.published).status_code, 401)
+        self.assertEqual(self.client.get(f"{self.base_url}stats/").status_code, 401)
+        self.assertFalse(ArticleRead.objects.exists())
+
+    def test_finish_records_read_once_and_updates_challenge(self):
+        today = timezone.localdate()
+        challenge = Challenge.objects.create(
+            title="Finish an article",
+            start_date=today - timedelta(days=1),
+            end_date=today + timedelta(days=1),
+            is_published=True,
+            goal_type=Challenge.GoalType.ARTICLES_READ,
+            goal_target=1,
+        )
+        participation = ChallengeParticipation.objects.create(
+            challenge=challenge, user=self.member
+        )
+        self.authenticate(self.member)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.finish(self.published)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json(), {"read": True, "created": True, "total_read": 1}
+        )
+        participation.refresh_from_db()
+        self.assertIsNotNone(participation.completed_at)
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            repeated = self.finish(self.published)
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(
+            repeated.json(), {"read": True, "created": False, "total_read": 1}
+        )
+        self.assertEqual(
+            list(ArticleRead.objects.values_list("user_id", "article_id")),
+            [(self.member.pk, self.published.pk)],
+        )
+        self.assertEqual(callbacks, [])
+
+    def test_unpublished_articles_cannot_be_finished_by_author_or_admin(self):
+        for user in (self.member, self.admin):
+            self.authenticate(user)
+            for article in self.private_articles.values():
+                with self.subTest(user=user, status=article.status):
+                    self.assertEqual(self.finish(article).status_code, 404)
+        self.assertFalse(ArticleRead.objects.exists())
+
+    def test_finished_route_preserves_explicit_detail_url(self):
+        Article.objects.filter(pk=self.published.pk).update(slug="finished")
+        trackable = Article.objects.create(
+            title="Detail",
+            category=self.category,
+            author=self.member,
+            status=Article.Status.PUBLISHED,
+        )
+        url = f"{self.base_url}detail/finished/"
+        self.assertEqual(self.client.get(url).json()["id"], self.published.pk)
+        self.assertEqual(self.client.post(url).status_code, 401)
+        self.authenticate(self.member)
+        self.assertEqual(self.client.post(url).status_code, 201)
+        self.assertEqual(ArticleRead.objects.get(user=self.member).article, trackable)
+
+    def test_read_by_me_depends_on_request_user_in_list_and_detail(self):
+        ArticleRead.objects.create(user=self.member, article=self.published)
+        for user in (None, self.member, self.admin):
+            with self.subTest(user=user):
+                if user:
+                    self.authenticate(user)
+                expected = user == self.member
+                listed = self.client.get(self.base_url).json()
+                self.assertIs(listed[0]["read_by_me"], expected)
+                self.assertIs(
+                    self.detail(self.published).json()["read_by_me"], expected
+                )
+
+    def test_read_status_query_count_does_not_grow_with_article_count(self):
+        self.authenticate(self.member)
+        with CaptureQueriesContext(connection) as single_article:
+            response = self.client.get(self.base_url)
+        self.assertEqual(len(response.json()), 1)
+
+        second = Article.objects.create(
+            title="Another published article",
+            category=self.category,
+            author=self.member,
+            status=Article.Status.PUBLISHED,
+        )
+        ArticleRead.objects.create(user=self.member, article=second)
+        with CaptureQueriesContext(connection) as two_articles:
+            response = self.client.get(self.base_url)
+        self.assertEqual(
+            {item["id"]: item["read_by_me"] for item in response.json()},
+            {self.published.pk: False, second.pk: True},
+        )
+        self.assertEqual(len(two_articles), len(single_article))
+        related = self.detail(self.published).json()["related_articles"]
+        self.assertIs(related[0]["read_by_me"], True)
+
+    def test_reader_stats_count_only_current_users_reads_and_articles(self):
+        ArticleRead.objects.create(user=self.member, article=self.published)
+        owned = Article.objects.create(
+            title="Members published article",
+            category=self.category,
+            author=self.member,
+            status=Article.Status.PUBLISHED,
+        )
+        ArticleRead.objects.create(user=self.admin, article=self.published)
+        ArticleRead.objects.create(user=self.admin, article=owned)
+        self.authenticate(self.member)
+        response = self.client.get(f"{self.base_url}stats/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"read": 1, "mine": 4})
+
     def test_list_preserves_response_shape_and_searches_all_fields(self):
         for term in ("BALCONY", " small spaces ", "soil", "urban gardening"):
             with self.subTest(term=term):
@@ -693,6 +813,7 @@ class ArticleReadAPITests(APITestCase):
                             ],
                             "author_name": self.admin.display_name,
                             "image_url": None,
+                            "read_by_me": False,
                             "published_at": timezone.localtime(
                                 self.published.published_at
                             ).isoformat(),

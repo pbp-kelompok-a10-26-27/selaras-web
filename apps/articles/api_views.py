@@ -1,19 +1,23 @@
 from django.db.models import Q
-from rest_framework import generics
+from django.shortcuts import get_object_or_404
+from rest_framework import generics, status
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.core.permissions import is_admin
 from apps.core.utils import get_query_params
 
-from .models import Article, ArticleCategory, Tag
+from .models import Article, ArticleCategory, ArticleRead, Tag
 from .serializers import (
     ArticleCategorySerializer,
     ArticleDetailSerializer,
     ArticleListSerializer,
     TagSerializer,
 )
+from .services import with_reads
 
 
 class ArticleReadAPIView(generics.GenericAPIView):
@@ -62,6 +66,7 @@ class ArticleListAPIView(ArticleReadAPIView, generics.ListAPIView):
                 Q(category__slug__iexact=category) | Q(category__name__iexact=category)
             )
 
+        articles = with_reads(articles, self.request.user)
         if status == Article.Status.PENDING:
             return articles.order_by("submitted_at", "id")
         return articles.order_by("-published_at", "-created_at", "-id")
@@ -73,8 +78,8 @@ class ArticleDetailAPIView(ArticleReadAPIView, generics.RetrieveAPIView):
     lookup_field = "slug"
 
     def get_queryset(self):
-        articles = super().get_queryset()
         user = self.request.user
+        articles = with_reads(super().get_queryset(), user)
         if is_admin(user):
             return articles
         visible = Q(status=Article.Status.PUBLISHED)
@@ -103,3 +108,37 @@ class ArticleCategoryListAPIView(ArticleTaxonomyListAPIView):
 class ArticleTagListAPIView(ArticleTaxonomyListAPIView):
     queryset = Tag.objects.all()
     serializer_class = TagSerializer
+
+
+class ArticleFinishedAPIView(APIView):
+    authentication_classes = ArticleReadAPIView.authentication_classes
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["post", "options"]
+
+    def post(self, request, slug):
+        article = get_object_or_404(Article, slug=slug, status=Article.Status.PUBLISHED)
+        _, created = ArticleRead.objects.get_or_create(
+            user=request.user, article=article
+        )
+        return Response(
+            {
+                "read": True,
+                "created": created,
+                "total_read": request.user.article_reads.count(),
+            },
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class ArticleReaderStatsAPIView(APIView):
+    authentication_classes = ArticleReadAPIView.authentication_classes
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "head", "options"]
+
+    def get(self, request):
+        return Response(
+            {
+                "read": request.user.article_reads.count(),
+                "mine": request.user.articles.count(),
+            }
+        )
