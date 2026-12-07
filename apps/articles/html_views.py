@@ -10,21 +10,23 @@ from django.db.models import Count, ProtectedError, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from apps.core.permissions import is_admin
 from apps.core.utils import get_query_params, safe_next_url
-from apps.notifications.services import Kind, display_name, notify, notify_admins
 
 from .forms import ArticleForm, CategoryForm
 from .models import Article, ArticleCategory, ArticleRead, Tag
 from .services import (
+    REVIEW_DECISIONS,
+    REVIEW_NOTE_MAX_LENGTH,
     add_new_tags,
     apply_status,
     can_edit,
     chosen_status,
     delete_image,
+    notify_submission,
+    review_article,
     with_reads,
 )
 
@@ -243,13 +245,7 @@ def article_mark_read(request, slug):
 def _after_save(request, article, outcome):
     detail_url = reverse("articles:html-detail", args=(article.slug,))
     if outcome == "submitted":
-        notify_admins(
-            Kind.ARTICLE_SUBMITTED,
-            "Artikel baru menunggu review",
-            f"“{article.title}” oleh {display_name(request.user)}.",
-            url=detail_url,
-            actor=request.user,
-        )
+        notify_submission(article, request.user)
         messages.success(
             request, "Artikel dikirim. Admin akan meninjaunya sebelum terbit."
         )
@@ -347,49 +343,26 @@ def article_review(request, slug):
     """Approve (publish) or send back a submitted article, with a note."""
     article = get_object_or_404(Article.objects.select_related("author"), slug=slug)
     decision = request.POST.get("decision")
-    note = request.POST.get("review_note", "").strip()[:1000]
+    note = request.POST.get("review_note", "").strip()[:REVIEW_NOTE_MAX_LENGTH]
     detail_url = reverse("articles:html-detail", args=(article.slug,))
     # Dari dashboard admin, kembali ke daftar yang sama
     back_url = safe_next_url(request, detail_url)
     if article.status != Status.PENDING:
         messages.warning(request, "Artikel ini tidak sedang menunggu review.")
         return redirect(back_url)
-    if decision not in ("approve", "reject"):
+    if decision not in REVIEW_DECISIONS:
         messages.error(request, "Pilih terbitkan atau kembalikan ke penulis.")
         return redirect(back_url)
     if decision == "reject" and not note:
         messages.error(request, "Tulis catatan agar penulis tahu apa yang diubah.")
         return redirect(back_url if back_url != detail_url else f"{detail_url}#review")
 
-    now = timezone.now()
-    article.reviewed_at = now
-    article.reviewed_by = request.user
-    article.review_note = note
-    if decision == "approve":
-        article.status = Status.PUBLISHED
-        article.published_at = now
-        notify(
-            article.author,
-            Kind.ARTICLE_APPROVED,
-            "Artikelmu terbit!",
-            f"“{article.title}” kini bisa dibaca semua orang.",
-            url=detail_url,
-            actor=request.user,
-        )
+    if not review_article(article, request.user, decision, note):
+        messages.warning(request, "Artikel ini tidak sedang menunggu review.")
+    elif decision == "approve":
         messages.success(request, "Artikel diterbitkan.")
     else:
-        article.status = Status.REJECTED
-        article.published_at = None
-        notify(
-            article.author,
-            Kind.ARTICLE_REJECTED,
-            "Artikelmu perlu sedikit perubahan",
-            note,
-            url=detail_url,
-            actor=request.user,
-        )
         messages.success(request, "Artikel dikembalikan ke penulis dengan catatan.")
-    article.save()
     return redirect(back_url)
 
 

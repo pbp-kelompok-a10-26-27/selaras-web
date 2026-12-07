@@ -12,16 +12,19 @@ from apps.core.permissions import is_admin
 from apps.core.utils import get_query_params
 
 from .models import Article, ArticleCategory, ArticleRead, Tag
+from .permissions import IsArticleAdmin
 from .serializers import (
     ArticleCategorySerializer,
     ArticleDetailSerializer,
     ArticleListSerializer,
     ArticleMineSerializer,
+    ArticleReviewResultSerializer,
+    ArticleReviewSerializer,
     ArticleWriteResultSerializer,
     ArticleWriteSerializer,
     TagSerializer,
 )
-from .services import can_edit, delete_image, with_reads
+from .services import can_edit, delete_image, review_article, with_reads
 
 
 class ArticleReadAPIView(generics.GenericAPIView):
@@ -197,6 +200,28 @@ class ArticleCategoryListAPIView(ArticleTaxonomyListAPIView):
 class ArticleTagListAPIView(ArticleTaxonomyListAPIView):
     queryset = Tag.objects.all()
     serializer_class = TagSerializer
+
+
+class ArticleReviewAPIView(ArticleReadAPIView):
+    permission_classes = [IsArticleAdmin]
+    http_method_names = ["post", "options"]
+    serializer_class = ArticleReviewSerializer
+
+    def post(self, request, slug):
+        article = get_object_or_404(Article, slug=slug)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not review_article(
+            article,
+            request.user,
+            serializer.validated_data["decision"],
+            serializer.validated_data["review_note"],
+        ):
+            return Response(
+                {"detail": "Artikel ini tidak sedang menunggu review."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(ArticleReviewResultSerializer(article).data)
 
 
 class ArticleFinishedAPIView(APIView):

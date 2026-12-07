@@ -5,10 +5,13 @@ from rest_framework import serializers
 from .forms import parse_new_tags, validate_article_image
 from .models import Article, ArticleCategory, Tag
 from .services import (
+    REVIEW_DECISIONS,
+    REVIEW_NOTE_MAX_LENGTH,
     add_new_tags,
     apply_status,
     chosen_status,
     delete_image,
+    notify_submission,
     with_reads,
 )
 
@@ -149,9 +152,10 @@ class ArticleWriteSerializer(serializers.Serializer):
             data["image"] = ""
         for field, value in data.items():
             setattr(article, field, value)
+        outcome = None
         if wanted is not None:
             article.status = chosen_status(user, wanted)
-            apply_status(article, old_status)
+            outcome = apply_status(article, old_status)
 
         try:
             with transaction.atomic():
@@ -159,6 +163,8 @@ class ArticleWriteSerializer(serializers.Serializer):
                 if tags is not None:
                     article.tags.set(tags)
                 add_new_tags(article, new_tags)
+                if outcome == "submitted":
+                    notify_submission(article, user)
         except Exception:
             image = article.image
             if image and image != old_image and image._committed:
@@ -172,3 +178,32 @@ class ArticleWriteSerializer(serializers.Serializer):
 class ArticleWriteResultSerializer(ArticleMineSerializer):
     class Meta(ArticleMineSerializer.Meta):
         fields = ArticleMineSerializer.Meta.fields + ["content"]
+
+
+class ArticleReviewSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(choices=REVIEW_DECISIONS)
+    review_note = serializers.CharField(
+        max_length=REVIEW_NOTE_MAX_LENGTH, allow_blank=True, default=""
+    )
+
+    def validate(self, attrs):
+        if attrs["decision"] == "reject" and not attrs["review_note"]:
+            raise serializers.ValidationError(
+                {"review_note": "Tulis catatan agar penulis tahu apa yang diubah."}
+            )
+        return attrs
+
+
+class ArticleReviewResultSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Article
+        fields = [
+            "id",
+            "slug",
+            "status",
+            "published_at",
+            "reviewed_at",
+            "reviewed_by",
+            "review_note",
+        ]
+        read_only_fields = fields

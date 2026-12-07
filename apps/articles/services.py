@@ -1,15 +1,20 @@
 import logging
 
+from django.db import transaction
 from django.db.models import Exists, OuterRef
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.core.permissions import is_admin, is_authenticated_user
+from apps.notifications.services import Kind, display_name, notify, notify_admins
 
 from .models import Article, ArticleRead, Tag
 
 logger = logging.getLogger(__name__)
 Status = Article.Status
 AUTHOR_EDITABLE = (Status.DRAFT, Status.PENDING, Status.REJECTED)
+REVIEW_DECISIONS = ("approve", "reject")
+REVIEW_NOTE_MAX_LENGTH = 1000
 
 
 def with_reads(articles, user):
@@ -58,6 +63,58 @@ def apply_status(article, old_status=None):
             return "submitted"
         return "pending"
     return "draft"
+
+
+def notify_submission(article, actor):
+    notify_admins(
+        Kind.ARTICLE_SUBMITTED,
+        "Artikel baru menunggu review",
+        f"“{article.title}” oleh {display_name(actor)}.",
+        url=reverse("articles:html-detail", args=[article.slug]),
+        actor=actor,
+    )
+
+
+@transaction.atomic
+def review_article(article, reviewer, decision, note):
+    now = timezone.now()
+    approved = decision == "approve"
+    # Only one request can update this pending submission and send its notification.
+    updated = Article.objects.filter(
+        pk=article.pk, status=Status.PENDING, submitted_at=article.submitted_at
+    ).update(
+        status=Status.PUBLISHED if approved else Status.REJECTED,
+        published_at=now if approved else None,
+        reviewed_at=now,
+        reviewed_by=reviewer,
+        review_note=note,
+        updated_at=now,
+    )
+    if not updated:
+        return False
+
+    article.refresh_from_db()
+    if approved:
+        kind, title, message = (
+            Kind.ARTICLE_APPROVED,
+            "Artikelmu terbit!",
+            f"“{article.title}” kini bisa dibaca semua orang.",
+        )
+    else:
+        kind, title, message = (
+            Kind.ARTICLE_REJECTED,
+            "Artikelmu perlu sedikit perubahan",
+            note,
+        )
+    notify(
+        article.author,
+        kind,
+        title,
+        message,
+        url=reverse("articles:html-detail", args=[article.slug]),
+        actor=reviewer,
+    )
+    return True
 
 
 def add_new_tags(article, names):

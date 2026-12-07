@@ -1,9 +1,225 @@
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework.authtoken.models import Token
+from rest_framework.test import APITestCase
 
 from apps.articles.models import Article, ArticleCategory, ArticleRead
+from apps.articles.services import review_article
 from apps.notifications.models import Notification
+
+
+class ArticleReviewAPITests(APITestCase):
+    base_url = "/api/v1/articles/"
+
+    @classmethod
+    def setUpTestData(cls):
+        user_model = get_user_model()
+        cls.author = user_model.objects.create_user("writer", "writer@example.com")
+        cls.admin = user_model.objects.create_user(
+            "editor", "editor@example.com", role="admin"
+        )
+        cls.category = ArticleCategory.objects.create(name="Review API")
+        cls.article = Article.objects.create(
+            title="Artikel untuk direview",
+            content="Isi artikel",
+            category=cls.category,
+            author=cls.author,
+            status=Article.Status.PENDING,
+        )
+
+    def authenticate(self, user):
+        token, _ = Token.objects.get_or_create(user=user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+
+    def review(self, **data):
+        return self.client.post(
+            f"{self.base_url}{self.article.slug}/review/", data, format="json"
+        )
+
+    def test_queue_and_review_permissions(self):
+        queue = f"{self.base_url}?status=PENDING"
+        self.assertEqual(self.review(decision="approve").status_code, 401)
+        self.assertEqual(self.client.get(queue).json(), [])
+        self.authenticate(self.author)
+        self.assertEqual(self.review(decision="approve").status_code, 403)
+        self.assertEqual(self.client.get(queue).json(), [])
+        self.authenticate(self.admin)
+        self.assertEqual(
+            [item["id"] for item in self.client.get(queue).json()], [self.article.pk]
+        )
+        self.assertFalse(Notification.objects.exists())
+
+    def test_approve_sets_review_metadata_and_notifies_author_once(self):
+        self.authenticate(self.admin)
+        response = self.review(decision="approve", review_note="  Siap terbit.  ")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.status, Article.Status.PUBLISHED)
+        self.assertEqual(self.article.reviewed_by, self.admin)
+        self.assertEqual(self.article.review_note, "Siap terbit.")
+        self.assertIsNotNone(self.article.reviewed_at)
+        self.assertEqual(self.article.published_at, self.article.reviewed_at)
+        payload = response.json()
+        self.assertEqual(payload["reviewed_by"], str(self.admin.pk))
+        self.assertEqual(payload["status"], "PUBLISHED")
+        self.assertEqual(payload["reviewed_at"], payload["published_at"])
+        self.assertEqual(self.review(decision="approve").status_code, 409)
+        self.assertEqual(
+            self.review(decision="reject", review_note="Terlambat").status_code, 409
+        )
+        notification = Notification.objects.get(recipient=self.author)
+        self.assertEqual(notification.kind, Notification.Kind.ARTICLE_APPROVED)
+        self.assertEqual(notification.actor, self.admin)
+        self.assertEqual(
+            notification.url, reverse("articles:html-detail", args=[self.article.slug])
+        )
+
+    def test_reject_clears_published_at_and_notifies_author(self):
+        self.authenticate(self.admin)
+        note = "a" * 1000
+        Article.objects.filter(pk=self.article.pk).update(
+            published_at=self.article.created_at
+        )
+        response = self.review(decision="reject", review_note=note)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.status, Article.Status.REJECTED)
+        self.assertIsNone(self.article.published_at)
+        self.assertEqual(self.article.review_note, note)
+        self.assertIsNotNone(self.article.reviewed_at)
+        self.assertEqual(self.article.reviewed_by, self.admin)
+        notification = Notification.objects.get(recipient=self.author)
+        self.assertEqual(notification.kind, Notification.Kind.ARTICLE_REJECTED)
+        self.assertEqual(notification.message, note[:300])
+
+    def test_invalid_review_input_leaves_submission_untouched(self):
+        self.authenticate(self.admin)
+        for data, field in (
+            ({}, "decision"),
+            ({"decision": "publish"}, "decision"),
+            ({"decision": "reject"}, "review_note"),
+            ({"decision": "reject", "review_note": "   "}, "review_note"),
+            ({"decision": "approve", "review_note": "a" * 1001}, "review_note"),
+        ):
+            with self.subTest(field=field, data=data):
+                response = self.review(**data)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.json())
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.status, Article.Status.PENDING)
+        self.assertIsNone(self.article.reviewed_at)
+        self.assertFalse(Notification.objects.exists())
+
+    def test_review_rejects_every_non_pending_status(self):
+        self.authenticate(self.admin)
+        for article_status in (
+            Article.Status.DRAFT,
+            Article.Status.PUBLISHED,
+            Article.Status.REJECTED,
+        ):
+            with self.subTest(status=article_status):
+                Article.objects.filter(pk=self.article.pk).update(status=article_status)
+                self.assertEqual(self.review(decision="approve").status_code, 409)
+        self.assertFalse(Notification.objects.exists())
+
+    def test_second_reviewer_with_stale_pending_snapshot_cannot_overwrite_review(self):
+        other_snapshot = Article.objects.get(pk=self.article.pk)
+        self.assertTrue(review_article(self.article, self.admin, "approve", "Accepted"))
+        self.assertFalse(review_article(other_snapshot, self.admin, "reject", "Stale"))
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.review_note, "Accepted")
+        self.assertEqual(Notification.objects.count(), 1)
+
+    def test_notification_failure_rolls_back_review(self):
+        self.authenticate(self.admin)
+        with patch(
+            "apps.articles.services.notify", side_effect=RuntimeError("Notify failed")
+        ):
+            with self.assertRaisesMessage(RuntimeError, "Notify failed"):
+                self.review(decision="approve")
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.status, Article.Status.PENDING)
+        self.assertIsNone(self.article.reviewed_at)
+        self.assertEqual(self.review(decision="approve").status_code, 200)
+        self.assertEqual(Notification.objects.count(), 1)
+
+    def test_review_route_preserves_detail_for_article_with_review_slug(self):
+        Article.objects.filter(pk=self.article.pk).update(slug="detail")
+        public_article = Article.objects.create(
+            title="Review",
+            category=self.category,
+            author=self.admin,
+            status=Article.Status.PUBLISHED,
+        )
+        url = f"{self.base_url}detail/review/"
+        self.assertEqual(self.client.get(url).json()["id"], public_article.pk)
+        self.authenticate(self.admin)
+        self.assertEqual(
+            self.client.post(url, {"decision": "approve"}).json()["id"], self.article.pk
+        )
+
+    def test_api_notifies_admins_once_per_submission_cycle(self):
+        self.authenticate(self.author)
+        response = self.client.post(
+            self.base_url,
+            {
+                "title": "Draf baru",
+                "content": "Isi draf",
+                "category": self.category.pk,
+                "status": "DRAFT",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertFalse(Notification.objects.exists())
+        url = f"{self.base_url}{response.json()['slug']}/"
+        submissions = Notification.objects.filter(
+            kind=Notification.Kind.ARTICLE_SUBMITTED
+        )
+        submitted = self.client.patch(url, {"status": "PUBLISHED"}, format="json")
+        self.assertEqual(submitted.json()["status"], "PENDING")
+        self.assertEqual(submissions.count(), 1)
+        self.assertEqual(submissions.get().recipient, self.admin)
+        self.assertEqual(submissions.get().actor, self.author)
+        self.assertEqual(self.client.patch(url, {"status": "PENDING"}).status_code, 200)
+        updated = self.client.patch(url, {"summary": "Ringkasan baru"})
+        self.assertEqual(
+            updated.json()["submitted_at"], submitted.json()["submitted_at"]
+        )
+        self.assertEqual(submissions.count(), 1)
+
+        self.authenticate(self.admin)
+        rejected = self.client.post(
+            f"{url}review/", {"decision": "reject", "review_note": "Perbaiki"}
+        )
+        self.assertEqual(rejected.status_code, 200)
+        self.authenticate(self.author)
+        self.assertEqual(
+            self.client.patch(url, {"status": "PENDING"}).json()["status"], "PENDING"
+        )
+        self.assertEqual(submissions.count(), 2)
+
+    def test_create_pending_article_sends_submission_notification(self):
+        self.authenticate(self.author)
+        response = self.client.post(
+            self.base_url,
+            {
+                "title": "Pengajuan baru",
+                "content": "Isi pengajuan",
+                "category": self.category.pk,
+                "status": "PENDING",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNotNone(response.json()["submitted_at"])
+        notification = Notification.objects.get(
+            kind=Notification.Kind.ARTICLE_SUBMITTED
+        )
+        self.assertEqual(notification.recipient, self.admin)
 
 
 class ArticleReviewTests(TestCase):
