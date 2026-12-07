@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,10 +8,13 @@ from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from django.utils import timezone
 from PIL import Image
+from rest_framework.authtoken.models import Token
+from rest_framework.test import APITestCase
 
 from apps.accounts.models import User
-from apps.articles.models import Article, ArticleCategory, Tag
+from apps.articles.models import Article, ArticleCategory, ArticleRead, Tag
 
 
 class ArticleAPITests(TestCase):
@@ -605,3 +609,232 @@ class ArticleAPITests(TestCase):
         deleted = self.client.delete(self.category_detail(unused.slug))
         self.assertEqual(deleted.status_code, 204)
         self.assertFalse(ArticleCategory.objects.filter(pk=unused.pk).exists())
+
+
+class ArticleReadAPITests(APITestCase):
+    base_url = "/api/v1/articles/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.member = User.objects.create_user(
+            username="reader", email="reader@example.com"
+        )
+        cls.admin = User.objects.create_user(
+            username="editor", email="editor@example.com", role=User.Role.ADMIN
+        )
+        cls.category = ArticleCategory.objects.create(name="Urban Gardening")
+        cls.private_category = ArticleCategory.objects.create(name="Draft Topic")
+        cls.tag = Tag.objects.create(name="Compost")
+        cls.private_tag = Tag.objects.create(name="Draft Tag")
+        cls.published = Article.objects.create(
+            title="Plant a balcony garden",
+            summary="Grow food in small spaces",
+            content=" ".join(["soil"] * 400),
+            author=cls.admin,
+            category=cls.category,
+            status=Article.Status.PUBLISHED,
+            published_at=timezone.now(),
+        )
+        cls.published.tags.add(cls.tag)
+        cls.private_articles = {
+            status: Article.objects.create(
+                title=f"Private {status}",
+                content="Private soil notes",
+                author=cls.member,
+                category=cls.private_category,
+                status=status,
+            )
+            for status in (
+                Article.Status.DRAFT,
+                Article.Status.PENDING,
+                Article.Status.REJECTED,
+            )
+        }
+        cls.private_articles[Article.Status.DRAFT].tags.add(cls.private_tag)
+        cls.other_draft = Article.objects.create(
+            title="Other draft",
+            author=cls.admin,
+            category=cls.category,
+        )
+
+    def authenticate(self, user):
+        token, _ = Token.objects.get_or_create(user=user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+
+    def detail(self, article):
+        return self.client.get(f"{self.base_url}{article.slug}/")
+
+    def test_list_preserves_response_shape_and_searches_all_fields(self):
+        for term in ("BALCONY", " small spaces ", "soil", "urban gardening"):
+            with self.subTest(term=term):
+                response = self.client.get(
+                    self.base_url, {"search": term, "page_size": 1}
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.json(),
+                    [
+                        {
+                            "id": self.published.id,
+                            "title": self.published.title,
+                            "slug": self.published.slug,
+                            "summary": self.published.summary,
+                            "category": {
+                                "id": self.category.id,
+                                "name": self.category.name,
+                                "slug": self.category.slug,
+                            },
+                            "tags": [
+                                {
+                                    "id": self.tag.id,
+                                    "name": self.tag.name,
+                                    "slug": self.tag.slug,
+                                }
+                            ],
+                            "author_name": self.admin.display_name,
+                            "image_url": None,
+                            "published_at": timezone.localtime(
+                                self.published.published_at
+                            ).isoformat(),
+                        }
+                    ],
+                )
+
+    def test_filters_combine_and_hidden_tags_are_unavailable(self):
+        for category in (self.category.slug, self.category.name.upper()):
+            with self.subTest(category=category):
+                params = {"category": category, "tag": self.tag.slug, "search": "soil"}
+                response = self.client.get(self.base_url, params)
+                self.assertEqual(
+                    [item["id"] for item in response.json()], [self.published.pk]
+                )
+        self.assertEqual(
+            self.client.get(self.base_url, {"category": "missing"}).json(), []
+        )
+        response = self.client.get(self.base_url, {"tag": self.private_tag.slug})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("tag", response.json())
+
+    def test_status_filter_matches_website_roles(self):
+        for user in (None, self.member):
+            if user:
+                self.authenticate(user)
+            response = self.client.get(self.base_url, {"status": Article.Status.DRAFT})
+            self.assertEqual(
+                [item["id"] for item in response.json()], [self.published.pk]
+            )
+
+        self.authenticate(self.admin)
+        self.assertEqual(
+            [item["id"] for item in self.client.get(self.base_url).json()],
+            [self.published.pk],
+        )
+        for status, article in self.private_articles.items():
+            with self.subTest(status=status):
+                response = self.client.get(
+                    self.base_url,
+                    {"status": status, "category": self.private_category.slug},
+                )
+                self.assertEqual([item["id"] for item in response.json()], [article.pk])
+        self.assertEqual(
+            self.client.get(self.base_url, {"status": "unknown"}).status_code, 400
+        )
+
+    def test_detail_visibility_with_accounts_tokens(self):
+        for article in self.private_articles.values():
+            self.assertEqual(self.detail(article).status_code, 404)
+        self.authenticate(self.member)
+        for article in self.private_articles.values():
+            self.assertEqual(self.detail(article).status_code, 200)
+        self.assertEqual(self.detail(self.other_draft).status_code, 404)
+        self.authenticate(self.admin)
+        self.assertEqual(self.detail(self.other_draft).status_code, 200)
+        self.assertEqual(self.client.get(f"{self.base_url}missing/").status_code, 404)
+        self.client.credentials(HTTP_AUTHORIZATION="Token invalid")
+        self.assertEqual(self.detail(self.published).status_code, 401)
+
+    def test_admin_pending_list_orders_oldest_submission_first(self):
+        recent = self.private_articles[Article.Status.PENDING]
+        recent.submitted_at = timezone.now()
+        recent.save(update_fields=["submitted_at"])
+        older = Article.objects.create(
+            title="Earlier submission",
+            author=self.member,
+            category=self.category,
+            status=Article.Status.PENDING,
+            submitted_at=recent.submitted_at - timedelta(days=1),
+        )
+        self.authenticate(self.admin)
+        response = self.client.get(self.base_url, {"status": Article.Status.PENDING})
+        self.assertEqual(
+            [item["id"] for item in response.json()], [older.pk, recent.pk]
+        )
+
+    def test_detail_returns_reader_count_and_three_latest_published_related(self):
+        related = [
+            Article.objects.create(
+                title=f"Related {index}",
+                author=self.admin,
+                category=self.category,
+                status=Article.Status.PUBLISHED,
+                published_at=timezone.now(),
+            )
+            for index in range(4)
+        ]
+        Article.objects.create(
+            title="Different category",
+            author=self.admin,
+            category=self.private_category,
+            status=Article.Status.PUBLISHED,
+            published_at=timezone.now(),
+        )
+        ArticleRead.objects.create(user=self.member, article=self.published)
+        response = self.detail(self.published)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["content"], self.published.content)
+        self.assertEqual(response.json()["reading_minutes"], 2)
+        self.assertEqual(response.json()["reads_count"], 1)
+        self.assertEqual(
+            [item["id"] for item in response.json()["related_articles"]],
+            [article.pk for article in reversed(related[-3:])],
+        )
+        self.assertEqual(ArticleRead.objects.filter(article=self.published).count(), 1)
+
+    def test_taxonomy_lists_follow_status_visibility_and_are_read_only(self):
+        for route, public_item, private_item in (
+            ("categories", self.category, self.private_category),
+            ("tags", self.tag, self.private_tag),
+        ):
+            with self.subTest(route=route):
+                url = f"{self.base_url}{route}/"
+                params = {"status": Article.Status.DRAFT}
+                self.client.credentials()
+                response = self.client.get(url, params)
+                self.assertEqual(
+                    response.json(),
+                    [
+                        {
+                            "id": public_item.pk,
+                            "name": public_item.name,
+                            "slug": public_item.slug,
+                        }
+                    ],
+                )
+                self.authenticate(self.member)
+                self.assertEqual(self.client.get(url, params).json(), response.json())
+                self.authenticate(self.admin)
+                self.assertIn(
+                    private_item.slug,
+                    [item["slug"] for item in self.client.get(url, params).json()],
+                )
+                self.assertEqual(self.client.post(url, {}).status_code, 405)
+
+    def test_article_slug_matching_taxonomy_route_has_detail_url(self):
+        Article.objects.filter(pk=self.published.pk).update(slug="tags")
+        response = self.client.get(f"{self.base_url}detail/tags/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], self.published.pk)
+        self.assertEqual(
+            self.client.post(f"{self.base_url}detail/tags/", {}).status_code, 405
+        )
+        self.assertEqual(self.client.post(self.base_url, {}).status_code, 405)

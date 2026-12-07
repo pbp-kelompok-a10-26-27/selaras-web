@@ -42,3 +42,29 @@ class ArticleListSerializer(serializers.ModelSerializer):
                 return request.build_absolute_uri(obj.image.url)
             return obj.image.url
         return None
+
+
+class ArticleDetailSerializer(ArticleListSerializer):
+    reading_minutes = serializers.IntegerField(read_only=True)
+    reads_count = serializers.IntegerField(source="reads.count", read_only=True)
+    related_articles = serializers.SerializerMethodField()
+
+    class Meta(ArticleListSerializer.Meta):
+        fields = ArticleListSerializer.Meta.fields + [
+            "content",
+            "reading_minutes",
+            "reads_count",
+            "related_articles",
+        ]
+
+    def get_related_articles(self, article):
+        related = (
+            Article.objects.filter(
+                status=Article.Status.PUBLISHED, category_id=article.category_id
+            )
+            .exclude(pk=article.pk)
+            .select_related("category", "author")
+            .prefetch_related("tags")
+            .order_by("-published_at", "-id")[:3]
+        )
+        return ArticleListSerializer(related, many=True, context=self.context).data
