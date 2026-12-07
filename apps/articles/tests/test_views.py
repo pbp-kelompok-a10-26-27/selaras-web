@@ -1159,7 +1159,7 @@ class ArticleReadAPITests(APITestCase):
         )
         self.assertEqual(ArticleRead.objects.filter(article=self.published).count(), 1)
 
-    def test_taxonomy_lists_follow_status_visibility_and_are_read_only(self):
+    def test_taxonomy_lists_follow_status_visibility(self):
         for route, public_item, private_item in (
             ("categories", self.category, self.private_category),
             ("tags", self.tag, self.private_tag),
@@ -1186,7 +1186,128 @@ class ArticleReadAPITests(APITestCase):
                     private_item.slug,
                     [item["slug"] for item in self.client.get(url, params).json()],
                 )
-                self.assertEqual(self.client.post(url, {}).status_code, 405)
+                if route == "tags":
+                    self.assertEqual(self.client.post(url, {}).status_code, 405)
+
+    def test_admin_manages_categories_by_id_and_model_generates_slug(self):
+        self.authenticate(self.admin)
+        url = f"{self.base_url}categories/"
+        created = self.client.post(
+            url, {"name": "  Rain Garden  ", "slug": "ignored"}, format="json"
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        pk = created.json()["id"]
+        self.assertEqual(
+            created.json(), {"id": pk, "name": "Rain Garden", "slug": "rain-garden"}
+        )
+        detail_url = f"{url}{pk}/"
+        renamed = self.client.put(detail_url, {"name": "Water Garden"}, format="json")
+        self.assertEqual(renamed.status_code, 200, renamed.data)
+        self.assertEqual(renamed.json()["slug"], "water-garden")
+        patched = self.client.patch(detail_url, {"name": "WATER GARDEN"}, format="json")
+        self.assertEqual(patched.status_code, 200, patched.data)
+        self.assertEqual(patched.json()["slug"], "water-garden")
+        self.assertEqual(self.client.delete(detail_url).status_code, 204)
+        self.assertFalse(ArticleCategory.objects.filter(pk=pk).exists())
+
+    def test_category_write_requires_admin_token(self):
+        url = f"{self.base_url}categories/"
+        detail_url = f"{url}{self.category.pk}/"
+        for user, expected in ((None, 401), (self.member, 403)):
+            with self.subTest(user=user):
+                if user:
+                    self.authenticate(user)
+                self.assertEqual(
+                    self.client.post(url, {"name": "New category"}).status_code,
+                    expected,
+                )
+                self.assertEqual(
+                    self.client.put(detail_url, {"name": "Renamed"}).status_code,
+                    expected,
+                )
+                self.assertEqual(
+                    self.client.patch(detail_url, {"name": "Renamed"}).status_code,
+                    expected,
+                )
+                self.assertEqual(self.client.delete(detail_url).status_code, expected)
+        self.category.refresh_from_db()
+        self.assertEqual(self.category.name, "Urban Gardening")
+        self.assertFalse(ArticleCategory.objects.filter(name="New category").exists())
+
+    def test_category_validation_matches_website(self):
+        self.authenticate(self.admin)
+        url = f"{self.base_url}categories/"
+        for payload in (
+            {},
+            {"name": "   "},
+            {"name": "a" * 101},
+            {"name": " urban GARDENING "},
+        ):
+            with self.subTest(payload=payload):
+                response = self.client.post(url, payload, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("name", response.json())
+        detail_url = f"{url}{self.category.pk}/"
+        for name in ("", "a" * 101, self.private_category.name.upper()):
+            with self.subTest(name=name):
+                response = self.client.patch(detail_url, {"name": name}, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("name", response.json())
+        self.assertEqual(
+            self.client.put(detail_url, {}, format="json").status_code, 400
+        )
+
+    def test_category_used_only_by_unpublished_articles_is_protected(self):
+        self.authenticate(self.admin)
+        url = f"{self.base_url}categories/{self.private_category.pk}/"
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("masih dipakai artikel", response.json()["detail"])
+        self.assertTrue(
+            ArticleCategory.objects.filter(pk=self.private_category.pk).exists()
+        )
+        self.assertEqual(
+            Article.objects.filter(category=self.private_category).count(), 3
+        )
+
+    def test_category_management_counts_and_form_options_have_separate_visibility(self):
+        url = f"{self.base_url}categories/"
+        management = {"scope": "management"}
+        form = {"scope": "form"}
+        self.assertEqual(self.client.get(url, management).status_code, 401)
+        self.assertEqual(self.client.get(url, form).status_code, 401)
+        empty = ArticleCategory.objects.create(name="Unused API Category")
+        self.authenticate(self.member)
+        self.assertEqual(self.client.get(url, management).status_code, 403)
+        form_response = self.client.get(url, form)
+        self.assertEqual(form_response.status_code, 200)
+        form_options = {item["id"]: item for item in form_response.json()}
+        self.assertEqual(
+            form_options[empty.pk],
+            {"id": empty.pk, "name": empty.name, "slug": empty.slug},
+        )
+        self.assertEqual(
+            set(form_options[self.private_category.pk]), {"id", "name", "slug"}
+        )
+        self.assertEqual(
+            [item["id"] for item in self.client.get(url).json()], [self.category.pk]
+        )
+
+        self.authenticate(self.admin)
+        with CaptureQueriesContext(connection) as initial_queries:
+            response = self.client.get(url, management)
+        self.assertEqual(response.status_code, 200)
+        counts = {
+            item["id"]: (item["total"], item["published"]) for item in response.json()
+        }
+        self.assertEqual(counts[self.category.pk], (2, 1))
+        self.assertEqual(counts[self.private_category.pk], (3, 0))
+        self.assertEqual(counts[empty.pk], (0, 0))
+        added = ArticleCategory.objects.create(name="Another unused API category")
+        with CaptureQueriesContext(connection) as more_queries:
+            response = self.client.get(url, management)
+        self.assertIn(added.pk, [item["id"] for item in response.json()])
+        self.assertEqual(len(more_queries), len(initial_queries))
 
     def test_article_slug_matching_taxonomy_route_has_detail_url(self):
         Article.objects.filter(pk=self.published.pk).update(slug="tags")

@@ -2,7 +2,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
 
-from .forms import parse_new_tags, validate_article_image
+from .forms import parse_new_tags, validate_article_image, validate_category_name
 from .models import Article, ArticleCategory, Tag
 from .services import (
     REVIEW_DECISIONS,
@@ -20,6 +20,29 @@ class ArticleCategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = ArticleCategory
         fields = ["id", "name", "slug"]
+
+
+class ArticleCategoryWriteSerializer(ArticleCategorySerializer):
+    name = serializers.CharField(
+        max_length=ArticleCategory._meta.get_field("name").max_length
+    )
+
+    class Meta(ArticleCategorySerializer.Meta):
+        read_only_fields = ["slug"]
+
+    def validate_name(self, value):
+        try:
+            return validate_category_name(value, getattr(self.instance, "pk", None))
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.messages) from error
+
+
+class ArticleCategoryManagementSerializer(ArticleCategorySerializer):
+    total = serializers.IntegerField(read_only=True)
+    published = serializers.IntegerField(read_only=True)
+
+    class Meta(ArticleCategorySerializer.Meta):
+        fields = ArticleCategorySerializer.Meta.fields + ["total", "published"]
 
 
 class TagSerializer(serializers.ModelSerializer):

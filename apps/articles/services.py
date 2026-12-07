@@ -1,7 +1,7 @@
 import logging
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Count, Exists, OuterRef, Q
 from django.urls import reverse
 from django.utils import timezone
 
@@ -22,6 +22,15 @@ def with_reads(articles, user):
         return articles
     return articles.annotate(
         read_by_me=Exists(ArticleRead.objects.filter(article=OuterRef("pk"), user=user))
+    )
+
+
+def with_category_counts(categories):
+    return categories.annotate(
+        total=Count("articles", distinct=True),
+        published=Count(
+            "articles", filter=Q(articles__status=Status.PUBLISHED), distinct=True
+        ),
     )
 
 

@@ -1,7 +1,7 @@
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, ProtectedError, Q
 from django.shortcuts import get_object_or_404
-from rest_framework import generics, status
+from rest_framework import generics, mixins, status
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -14,7 +14,9 @@ from apps.core.utils import get_query_params
 from .models import Article, ArticleCategory, ArticleRead, Tag
 from .permissions import IsArticleAdmin
 from .serializers import (
+    ArticleCategoryManagementSerializer,
     ArticleCategorySerializer,
+    ArticleCategoryWriteSerializer,
     ArticleDetailSerializer,
     ArticleListSerializer,
     ArticleMineSerializer,
@@ -24,7 +26,13 @@ from .serializers import (
     ArticleWriteSerializer,
     TagSerializer,
 )
-from .services import can_edit, delete_image, review_article, with_reads
+from .services import (
+    can_edit,
+    delete_image,
+    review_article,
+    with_category_counts,
+    with_reads,
+)
 
 
 class ArticleReadAPIView(generics.GenericAPIView):
@@ -192,9 +200,56 @@ class ArticleTaxonomyListAPIView(ArticleReadAPIView, generics.ListAPIView):
         )
 
 
-class ArticleCategoryListAPIView(ArticleTaxonomyListAPIView):
+class ArticleCategoryListAPIView(ArticleTaxonomyListAPIView, mixins.CreateModelMixin):
     queryset = ArticleCategory.objects.all()
     serializer_class = ArticleCategorySerializer
+    http_method_names = ["get", "post", "head", "options"]
+
+    @property
+    def scope(self):
+        return self.request.query_params.get("scope")
+
+    def get_permissions(self):
+        if self.request.method == "POST" or self.scope == "management":
+            return [IsArticleAdmin()]
+        if self.scope == "form":
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return ArticleCategoryWriteSerializer
+        if self.scope == "management":
+            return ArticleCategoryManagementSerializer
+        return super().get_serializer_class()
+
+    def get_queryset(self):
+        if self.scope == "management":
+            return with_category_counts(self.queryset.all()).order_by("name", "id")
+        if self.scope == "form":
+            return self.queryset.order_by("name", "id")
+        return super().get_queryset()
+
+    def post(self, request, *args, **kwargs):
+        return self.create(request, *args, **kwargs)
+
+
+class ArticleCategoryDetailAPIView(
+    ArticleReadAPIView, generics.RetrieveUpdateDestroyAPIView
+):
+    queryset = ArticleCategory.objects.all()
+    serializer_class = ArticleCategoryWriteSerializer
+    permission_classes = [IsArticleAdmin]
+    http_method_names = ["put", "patch", "delete", "options"]
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {"detail": "Kategori masih dipakai artikel dan tidak bisa dihapus."},
+                status=status.HTTP_409_CONFLICT,
+            )
 
 
 class ArticleTagListAPIView(ArticleTaxonomyListAPIView):

@@ -27,6 +27,7 @@ from .services import (
     delete_image,
     notify_submission,
     review_article,
+    with_category_counts,
     with_reads,
 )
 
@@ -450,14 +451,7 @@ def category_manage(request):
             )
             return redirect("articles:categories")
 
-    categories = ArticleCategory.objects.annotate(
-        total=Count("articles", distinct=True),
-        published=Count(
-            "articles",
-            filter=Q(articles__status=Status.PUBLISHED),
-            distinct=True,
-        ),
-    ).order_by("name")
+    categories = with_category_counts(ArticleCategory.objects.all()).order_by("name")
     return render(
         request,
         "articles/categories.html",

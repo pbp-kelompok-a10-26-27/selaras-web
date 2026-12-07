@@ -2,6 +2,7 @@ from django.urls import path
 from django.views.decorators.csrf import csrf_exempt
 
 from .api_views import (
+    ArticleCategoryDetailAPIView,
     ArticleCategoryListAPIView,
     ArticleDetailAPIView,
     ArticleFinishedAPIView,
@@ -34,6 +35,11 @@ def detail_review_route(request):
 urlpatterns = [
     path("", ArticleListAPIView.as_view(), name="article-list"),
     path("categories/", ArticleCategoryListAPIView.as_view(), name="category-list"),
+    path(
+        "categories/<int:pk>/",
+        ArticleCategoryDetailAPIView.as_view(),
+        name="category-detail",
+    ),
     path("tags/", ArticleTagListAPIView.as_view(), name="tag-list"),
     path("stats/", ArticleReaderStatsAPIView.as_view(), name="reader-stats"),
     path("mine/", ArticleMineAPIView.as_view(), name="article-mine"),

@@ -132,6 +132,18 @@ class ArticleForm(forms.ModelForm):
         return validate_article_image(self.cleaned_data.get("image"))
 
 
+def validate_category_name(name, category_id=None):
+    name = name.strip()
+    if not name:
+        raise ValidationError("Nama kategori wajib diisi.")
+    duplicate = ArticleCategory.objects.filter(name__iexact=name)
+    if category_id is not None:
+        duplicate = duplicate.exclude(pk=category_id)
+    if duplicate.exists():
+        raise ValidationError("Kategori dengan nama ini sudah ada.")
+    return name
+
+
 class CategoryForm(forms.ModelForm):
     class Meta:
         model = ArticleCategory
@@ -141,12 +153,4 @@ class CategoryForm(forms.ModelForm):
         }
 
     def clean_name(self):
-        name = self.cleaned_data["name"].strip()
-        if not name:
-            raise ValidationError("Nama kategori wajib diisi.")
-        duplicate = ArticleCategory.objects.filter(name__iexact=name)
-        if self.instance.pk:
-            duplicate = duplicate.exclude(pk=self.instance.pk)
-        if duplicate.exists():
-            raise ValidationError("Kategori dengan nama ini sudah ada.")
-        return name
+        return validate_category_name(self.cleaned_data["name"], self.instance.pk)
