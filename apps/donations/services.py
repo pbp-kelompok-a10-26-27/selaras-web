@@ -156,6 +156,14 @@ def _notify_donor(donation):
         )
 
 
+def submit_donation(donation, *, campaign, donor):
+    donation.campaign = campaign
+    donation.donor = donor
+    donation.save()
+    notify_new_donation(donation)
+    return donation
+
+
 def notify_new_donation(donation):
     notify_admins(
         Kind.DONATION_SUBMITTED,
