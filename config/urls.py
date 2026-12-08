@@ -18,13 +18,23 @@ Including another URLconf
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
-from django.urls import include, path
+from django.urls import include, path, re_path
+from django.views.static import serve
 
 from apps.articles.urls import api_urlpatterns
 from apps.core.views import design_system, home
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    # === Django REST Framework (API v1) untuk Mobile Flutter (GET-only) ===
+    path("api/v1/accounts/", include("apps.accounts.api_urls")),
+    path("api/v1/articles/", include("apps.articles.api_urls")),
+    path("api/v1/challenges/", include("apps.challenges.api_urls")),
+    path("api/v1/dashboard/", include("apps.dashboard.api_urls")),
+    path("api/v1/donations/", include("apps.donations.api_urls")),
+    path("api/v1/feeds/", include("apps.feeds.drf_urls")),
+    path("api/v1/helpdesk/", include("apps.helpdesk.api_urls")),
+    path("api/v1/notifications/", include("apps.notifications.api_urls")),
     path(
         "api/",
         include((api_urlpatterns, "articles_api"), namespace="articles_api"),
@@ -36,6 +46,7 @@ urlpatterns = [
     path("api/v1/", include("apps.feeds.api_urls")),
     path("donations/", include("apps.donations.urls")),
     path("helpdesk/", include("apps.helpdesk.urls")),
+    path("notifications/", include("apps.notifications.urls")),
     path("design-system/", design_system, name="design_system"),
     # Not "admin/": Django's admin above already owns that prefix and 404s any path
     # it doesn't know
@@ -44,9 +55,15 @@ urlpatterns = [
     path("", home, name="home"),
 ]
 
+# Upload publik (avatar, foto postingan, kampanye). Di PWS tidak ada web server
+# terpisah, jadi production menyalakan SERVE_MEDIA.
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+elif getattr(settings, "SERVE_MEDIA", False):
+    urlpatterns += [
+        re_path(r"^media/(?P<path>.*)$", serve, {"document_root": settings.MEDIA_ROOT}),
+    ]
+
 # Custom error pages (templates/errors/), used when DEBUG is False
 handler404 = "apps.core.views.page_not_found"
 handler403 = "apps.core.views.permission_denied"
-
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

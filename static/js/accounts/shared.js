@@ -1,10 +1,10 @@
 // Code shared by the account pages (profile.js, password.js, password_reset.js).
 
 const TOAST_TITLES = {
-  success: "Done",
-  error: "Something went wrong",
-  warning: "Heads up",
-  info: "Note",
+  success: "Berhasil",
+  error: "Ada yang salah",
+  warning: "Perhatian",
+  info: "Info",
 };
 
 export const prefersReducedMotion = () =>
@@ -13,7 +13,9 @@ export const prefersReducedMotion = () =>
 // Shows the Django messages rendered by templates/accounts/_messages.html as toasts
 export function showMessagesAsToasts() {
   const source = document.getElementById("account-messages");
-  if (!source || typeof window.showToast !== "function") return;
+  // Several scripts on one page may call this; only the first shows them
+  if (!source || source.dataset.shown || typeof window.showToast !== "function") return;
+  source.dataset.shown = "true";
 
   let messages = [];
   try {
