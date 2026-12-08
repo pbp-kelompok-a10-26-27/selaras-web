@@ -261,6 +261,8 @@ class GuestFeedTests(TestCase):
         self.assertEqual(Comment.objects.count(), 1)
 
     def test_api_still_answers_guests_with_json(self):
-        response = self.client.get("/api/v1/posts")
+        # The post list is public like the web feed; comments still need a login
+        self.assertEqual(self.client.get("/api/v1/posts").status_code, 200)
+        response = self.client.get(f"/api/v1/posts/{self.post.pk}/comments")
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["error"]["code"], "UNAUTHENTICATED")

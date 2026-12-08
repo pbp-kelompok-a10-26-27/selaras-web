@@ -150,16 +150,18 @@ double-tap to like; anything else is the compact card used in the feed list.
       </p>
     {% endfill %}
     {% fill "footer" %}
-      <form
-        action="{% if user.role == 'admin' %}{% url 'feeds:moderate' post.id %}{% else %}{% url 'feeds:delete' post.id %}{% endif %}"
-        method="post"
-        class="flex w-full items-center justify-end gap-3"
-      >
-        {% csrf_token %}
-        <input type="hidden" name="return_to" value="{{ return_to|default:'feed' }}">
+      <div style="display: flex; align-items: center; justify-content: center; gap: 0.75rem; width: 100%">
         {% component "button" text="Batal" variant="neutral" size="sm" attrs="data-modal-close data-modal-autofocus" / %}
-        {% component "button" type="submit" text="Ya, hapus" variant="danger" size="sm" icon_left="trash-2" / %}
-      </form>
+        <form
+          action="{% if user.role == 'admin' %}{% url 'feeds:moderate' post.id %}{% else %}{% url 'feeds:delete' post.id %}{% endif %}"
+          method="post"
+          style="display: flex"
+        >
+          {% csrf_token %}
+          <input type="hidden" name="return_to" value="{{ return_to|default:'feed' }}">
+          {% component "button" type="submit" text="Iya, hapus" variant="danger" size="sm" icon_left="trash-2" / %}
+        </form>
+      </div>
     {% endfill %}
   {% endcomponent %}
 {% endif %}

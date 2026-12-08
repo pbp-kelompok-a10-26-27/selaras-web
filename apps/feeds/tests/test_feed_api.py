@@ -7,6 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.test.client import BOUNDARY, RequestFactory, encode_multipart
 from django.urls import reverse
+from rest_framework.test import APIClient
 
 from apps.challenges.models import Challenge, ChallengeParticipation
 from apps.feeds import views
@@ -538,7 +539,14 @@ class FeedApiTests(TestCase):
         self.assertContains(response, f'data-modal-open="{modal_id}"')
         self.assertContains(response, f'id="{modal_id}"')
         self.assertContains(response, 'role="dialog"')
-        self.assertContains(response, "Ya, hapus")
+        self.assertContains(response, "Batal")
+        self.assertContains(response, "Iya, hapus")
+        self.assertContains(response, 'data-variant="neutral"')
+        self.assertContains(response, 'data-variant="danger"')
+        self.assertContains(
+            response,
+            "display: flex; align-items: center; justify-content: center;",
+        )
         self.assertNotContains(response, "onsubmit=")
         self.assertNotContains(
             response, f'action="{reverse("feeds:delete", args=(self.post.pk,))}"'
@@ -578,6 +586,12 @@ class FeedApiTests(TestCase):
             self.assertContains(
                 response, f'data-modal-open="delete-post-modal-{post.pk}"'
             )
+            self.assertContains(response, "Batal")
+            self.assertContains(response, "Iya, hapus")
+            self.assertContains(
+                response,
+                "display: flex; align-items: center; justify-content: center;",
+            )
 
         deleted = self.client.post(
             reverse("feeds:moderate", args=(self.post.pk,)),
@@ -599,11 +613,112 @@ class FeedApiTests(TestCase):
         self.assertTrue(own_post_data["liked_by_me"])
         self.assertTrue(own_post_data["is_owner"])
 
-    def test_unauthenticated_requests_use_api_error_shape(self):
+    def test_unauthenticated_users_can_read_feed_but_cannot_create_posts(self):
         self.client.logout()
         response = self.client.get("/api/v1/posts")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["data"][0]["content"], "Progress update")
+        self.assertFalse(payload["data"][0]["is_owner"])
+        self.assertFalse(payload["data"][0]["liked_by_me"])
+        self.assertEqual(payload["meta"]["page"], 1)
+
+        own_posts = self.client.get("/api/v1/posts?mine=true")
+        self.assertEqual(own_posts.status_code, 200)
+        self.assertEqual(own_posts.json()["data"], [])
+
+        response = self.client.post("/api/v1/posts", {"content": "Anonymous post"})
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["error"]["code"], "UNAUTHENTICATED")
+
+    def test_drf_feed_api_supports_public_reads_and_authenticated_interactions(self):
+        api_client = APIClient()
+        response = api_client.get("/api/v1/feed/posts/")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["meta"]["page"], 1)
+        existing_post = next(
+            item for item in payload["data"] if item["id"] == str(self.post.pk)
+        )
+        self.assertEqual(existing_post["content"], "Progress update")
+        self.assertEqual(existing_post["author"]["name"], "other-user")
+
+        login = api_client.post(
+            "/api/v1/feed/auth/",
+            data=json.dumps({"username": "feed-user", "password": "test-password"}),
+            content_type="application/json",
+        )
+        self.assertEqual(login.status_code, 200)
+        token = login.json()["token"]
+        api_client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+
+        created = api_client.post(
+            "/api/v1/feed/posts/",
+            {"content": "Created from the mobile feed"},
+        )
+        self.assertEqual(created.status_code, 201)
+        post_id = created.json()["id"]
+        self.assertTrue(created.json()["is_owner"])
+
+        liked = api_client.post(f"/api/v1/feed/posts/{post_id}/like/")
+        self.assertEqual(liked.status_code, 201)
+        self.assertTrue(liked.json()["data"]["liked"])
+
+        comment = api_client.post(
+            f"/api/v1/feed/posts/{post_id}/comments/",
+            data=json.dumps({"content": "Nice progress"}),
+            content_type="application/json",
+        )
+        self.assertEqual(comment.status_code, 201)
+        self.assertEqual(comment.json()["data"]["content"], "Nice progress")
+
+        api_client.credentials()
+        comments = api_client.get(f"/api/v1/feed/posts/{post_id}/comments/")
+        self.assertEqual(comments.status_code, 200)
+        self.assertEqual(comments.json()["data"][0]["content"], "Nice progress")
+
+        api_client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+        logged_out = api_client.post("/api/v1/feed/auth/logout/")
+        self.assertEqual(logged_out.status_code, 204)
+        revoked = api_client.post(f"/api/v1/feed/posts/{post_id}/like/")
+        self.assertEqual(revoked.status_code, 401)
+
+    def test_drf_feed_api_stores_and_returns_post_photos(self):
+        api_client = APIClient()
+        api_client.force_authenticate(self.user)
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+        for field in ("image", "images"):
+            created = api_client.post(
+                "/api/v1/feed/posts/",
+                {
+                    "content": f"Photo sent as {field}",
+                    field: SimpleUploadedFile("progress.png", png, "image/png"),
+                },
+            )
+            self.assertEqual(created.status_code, 201, field)
+            payload = created.json()
+            self.assertEqual(len(payload["images"]), 1, field)
+            self.assertEqual(payload["image_url"], payload["images"][0])
+            self.assertEqual(Post.objects.get(pk=payload["id"]).images.count(), 1)
+
+    def test_drf_feed_api_delete_is_limited_to_owner_and_admin(self):
+        api_client = APIClient()
+        path = f"/api/v1/feed/posts/{self.post.pk}/"
+
+        api_client.force_authenticate(self.user)
+        self.assertEqual(api_client.delete(path).status_code, 403)
+        self.assertTrue(Post.objects.filter(pk=self.post.pk).exists())
+
+        api_client.force_authenticate(self.other_user)
+        self.assertEqual(api_client.delete(path).status_code, 204)
+        self.assertFalse(Post.objects.filter(pk=self.post.pk).exists())
+
+        post = Post.objects.create(author=self.user, content="To be moderated")
+        api_client.force_authenticate(self.admin)
+        response = api_client.delete(f"/api/v1/feed/posts/{post.pk}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Post.objects.filter(pk=post.pk).exists())
 
     def test_htmx_receives_partial_html_and_empty_delete_response(self):
         response = self.client.get("/api/v1/posts", HTTP_HX_REQUEST="true")

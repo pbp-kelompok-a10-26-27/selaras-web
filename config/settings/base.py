@@ -200,6 +200,10 @@ REST_FRAMEWORK = {
         "rest_framework.authentication.TokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+        "feed_login": "10/min",
+        "feed_write": "60/min",
+    },
 }
 
 # CORS Settings for Mobile / External Clients
