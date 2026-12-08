@@ -44,8 +44,6 @@ INSTALLED_APPS = [
     "corsheaders",
     "django_components",
     "lucide",
-    "rest_framework",
-    "rest_framework.authtoken",
     # Internal Apps
     "apps.core",
     "apps.accounts",
@@ -57,13 +55,6 @@ INSTALLED_APPS = [
     "apps.dashboard",
     "apps.notifications",
 ]
-
-REST_FRAMEWORK = {
-    "DEFAULT_THROTTLE_RATES": {
-        "feed_login": "10/min",
-        "feed_write": "60/min",
-    }
-}
 
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
@@ -209,6 +200,10 @@ REST_FRAMEWORK = {
         "rest_framework.authentication.TokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+        "feed_login": "10/min",
+        "feed_write": "60/min",
+    },
 }
 
 # CORS Settings for Mobile / External Clients

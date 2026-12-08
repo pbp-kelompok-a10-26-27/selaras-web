@@ -211,7 +211,6 @@ def _liked_by(likes, user):
 
 
 def _post_queryset(user):
-    liked = Like.objects.filter(post_id=OuterRef("pk"), user_id=user.pk)
     liked = _liked_by(Like.objects.filter(post_id=OuterRef("pk")), user)
     return (
         Post.objects.select_related("author", "challenge")

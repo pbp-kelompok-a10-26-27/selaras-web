@@ -1,6 +1,7 @@
 from django.contrib.auth import authenticate
 from django.db import IntegrityError
 from django.db.models import Count, Exists, OuterRef, Prefetch
+from django.utils.datastructures import MultiValueDict
 from rest_framework import serializers, status, viewsets
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.authtoken.models import Token
@@ -82,6 +83,7 @@ class FeedPostSerializer(serializers.ModelSerializer):
     author = FeedAuthorSerializer(read_only=True)
     challenge = serializers.SerializerMethodField()
     image_url = serializers.SerializerMethodField()
+    images = serializers.SerializerMethodField()
     like_count = serializers.IntegerField(read_only=True)
     comment_count = serializers.IntegerField(read_only=True)
     liked_by_me = serializers.SerializerMethodField()
@@ -93,6 +95,7 @@ class FeedPostSerializer(serializers.ModelSerializer):
             "id",
             "content",
             "image_url",
+            "images",
             "author",
             "challenge",
             "like_count",
@@ -109,11 +112,15 @@ class FeedPostSerializer(serializers.ModelSerializer):
         return {"id": post.challenge_id, "title": post.challenge.title}
 
     def get_image_url(self, post):
-        if not post.image:
-            return None
-        url = post.image.url
-        request = self.context.get("request")
-        return request.build_absolute_uri(url) if request else url
+        # The first photo, for clients that only show one
+        images = self.get_images(post)
+        return images[0] if images else None
+
+    def get_images(self, post):
+        request = self.context["request"]
+        return [
+            request.build_absolute_uri(photo.image.url) for photo in post.images.all()
+        ]
 
     def get_liked_by_me(self, post):
         return bool(getattr(post, "liked_by_me", False))
@@ -216,6 +223,7 @@ class FeedPostViewSet(viewsets.ModelViewSet):
         )
         queryset = (
             Post.objects.select_related("author", "challenge")
+            .prefetch_related("images")
             .annotate(
                 like_count=Count("likes", distinct=True),
                 comment_count=Count("comments", distinct=True),
@@ -245,7 +253,13 @@ class FeedPostViewSet(viewsets.ModelViewSet):
         return queryset
 
     def create(self, request, *args, **kwargs):
-        form = FeedPostForm(request.user, data=request.data, files=request.FILES)
+        # "image" is the documented single-photo field; the form reads "images"
+        photos = request.FILES.getlist("images") + request.FILES.getlist("image")
+        form = FeedPostForm(
+            request.user,
+            data=request.data,
+            files=MultiValueDict({"images": photos}),
+        )
         if not form.is_valid():
             raise ValidationError(form.errors)
         post = form.save(request.user)
@@ -257,9 +271,9 @@ class FeedPostViewSet(viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
-        from .views import _delete_post
+        from .views import delete_post
 
-        _delete_post(instance)
+        delete_post(instance)
 
     @action(
         detail=True,

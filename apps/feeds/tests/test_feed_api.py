@@ -638,7 +638,7 @@ class FeedApiTests(TestCase):
         payload = response.json()
         self.assertEqual(payload["meta"]["page"], 1)
         existing_post = next(
-            item for item in payload["data"] if item["id"] == self.post.pk
+            item for item in payload["data"] if item["id"] == str(self.post.pk)
         )
         self.assertEqual(existing_post["content"], "Progress update")
         self.assertEqual(existing_post["author"]["name"], "other-user")
@@ -682,6 +682,43 @@ class FeedApiTests(TestCase):
         self.assertEqual(logged_out.status_code, 204)
         revoked = api_client.post(f"/api/v1/feed/posts/{post_id}/like/")
         self.assertEqual(revoked.status_code, 401)
+
+    def test_drf_feed_api_stores_and_returns_post_photos(self):
+        api_client = APIClient()
+        api_client.force_authenticate(self.user)
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+        for field in ("image", "images"):
+            created = api_client.post(
+                "/api/v1/feed/posts/",
+                {
+                    "content": f"Photo sent as {field}",
+                    field: SimpleUploadedFile("progress.png", png, "image/png"),
+                },
+            )
+            self.assertEqual(created.status_code, 201, field)
+            payload = created.json()
+            self.assertEqual(len(payload["images"]), 1, field)
+            self.assertEqual(payload["image_url"], payload["images"][0])
+            self.assertEqual(Post.objects.get(pk=payload["id"]).images.count(), 1)
+
+    def test_drf_feed_api_delete_is_limited_to_owner_and_admin(self):
+        api_client = APIClient()
+        path = f"/api/v1/feed/posts/{self.post.pk}/"
+
+        api_client.force_authenticate(self.user)
+        self.assertEqual(api_client.delete(path).status_code, 403)
+        self.assertTrue(Post.objects.filter(pk=self.post.pk).exists())
+
+        api_client.force_authenticate(self.other_user)
+        self.assertEqual(api_client.delete(path).status_code, 204)
+        self.assertFalse(Post.objects.filter(pk=self.post.pk).exists())
+
+        post = Post.objects.create(author=self.user, content="To be moderated")
+        api_client.force_authenticate(self.admin)
+        response = api_client.delete(f"/api/v1/feed/posts/{post.pk}/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Post.objects.filter(pk=post.pk).exists())
 
     def test_htmx_receives_partial_html_and_empty_delete_response(self):
         response = self.client.get("/api/v1/posts", HTTP_HX_REQUEST="true")

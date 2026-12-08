@@ -20,9 +20,10 @@ A successful response uses this shape:
 {
   "data": [
     {
-      "id": 42,
+      "id": "0b7c5a52-3f0e-4d1e-9a53-6d9a3f1c2b10",
       "content": "Progress update",
       "image_url": null,
+      "images": [],
       "author": {"id": "user-id", "name": "User"},
       "challenge": null,
       "like_count": 3,
@@ -53,7 +54,9 @@ DRF token for an eligible SELARAS user. Send it as
 Use `POST /api/v1/feed/auth/logout/` with the same token to revoke it.
 
 `POST /api/v1/feed/posts/` creates a post using multipart form data with a
-required `content` field and an optional `image` file. `POST` and `DELETE`
+required `content` field and optional photos (`images`, repeated; a single
+`image` also works). The response lists every photo in `images`, with the first
+one repeated in `image_url`. `POST` and `DELETE`
 `/api/v1/feed/posts/{id}/like/` add or remove a like. `GET` and `POST`
 `/api/v1/feed/posts/{id}/comments/` read or create comments. Reading posts and
 comments is public; write operations require an authenticated user.
