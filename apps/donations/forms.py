@@ -49,6 +49,11 @@ def validate_proof_file(uploaded_file):
         raise ValidationError("Isi file tidak sesuai dengan jenis filenya.")
 
 
+def validate_donation_amount(amount):
+    if amount <= 0:
+        raise ValidationError("Nominal donasi harus lebih dari nol.")
+
+
 class CampaignForm(forms.ModelForm):
     class Meta:
         model = Campaign
@@ -137,8 +142,7 @@ class DonationForm(forms.ModelForm):
 
     def clean_amount(self):
         amount = self.cleaned_data["amount"]
-        if amount <= 0:
-            raise ValidationError("Nominal donasi harus lebih dari nol.")
+        validate_donation_amount(amount)
         return amount
 
     def clean_proof(self):
