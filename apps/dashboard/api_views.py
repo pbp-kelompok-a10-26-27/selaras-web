@@ -7,10 +7,12 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.text import Truncator
 from rest_framework import generics, status
+from rest_framework.authentication import TokenAuthentication
 from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.accounts.api_views import AuthenticatedAPIView
 from apps.accounts.models import User
@@ -31,6 +33,7 @@ from apps.helpdesk.views import can_post_message, can_reply_to_ticket
 from apps.notifications.models import Notification
 from apps.notifications.services import notify
 
+from .home import build_home
 from .serializers import (
     AdminArticleSerializer,
     AdminCampaignSerializer,
@@ -78,7 +81,7 @@ class IsAdminRole(BasePermission):
 
 
 class AdminAPIView(AuthenticatedAPIView):
-    """Everything in the dashboard API: a valid token (401 otherwise) that belongs
+    """The admin side of the dashboard API: a valid token (401 otherwise) that belongs
     to an admin (403 otherwise)."""
 
     permission_classes = [IsAuthenticated, IsAdminRole]
@@ -113,6 +116,20 @@ class MetricsListMixin:
 
 def _search(request) -> str:
     return request.query_params.get("search", "").strip()[:100]
+
+
+# ========================================================================== home
+
+
+class HomeAPIView(APIView):
+    """GET: the signed-in user's own home screen. Not admin-only, and the token is
+    optional: guests get the public sections. A wrong token is still a 401."""
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response(build_home(request))
 
 
 # ====================================================================== overview
