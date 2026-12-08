@@ -2,6 +2,8 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
 
+from apps.core.permissions import is_admin, is_authenticated_user
+
 from .forms import parse_new_tags, validate_article_image, validate_category_name
 from .models import Article, ArticleCategory, Tag
 from .services import (
@@ -82,7 +84,19 @@ class ArticleListSerializer(serializers.ModelSerializer):
         return None
 
 
-class ArticleDetailSerializer(ArticleListSerializer):
+class PrivateReviewNoteMixin:
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        user = getattr(self.context.get("request"), "user", None)
+        if not (
+            is_admin(user)
+            or (is_authenticated_user(user) and user.pk == instance.author_id)
+        ):
+            data.pop("review_note", None)
+        return data
+
+
+class ArticleDetailSerializer(PrivateReviewNoteMixin, ArticleListSerializer):
     reading_minutes = serializers.IntegerField(read_only=True)
     reads_count = serializers.IntegerField(source="reads.count", read_only=True)
     related_articles = serializers.SerializerMethodField()
@@ -93,7 +107,9 @@ class ArticleDetailSerializer(ArticleListSerializer):
             "reading_minutes",
             "reads_count",
             "related_articles",
+            "review_note",
         ]
+        read_only_fields = ["review_note"]
 
     def get_related_articles(self, article):
         related = (
@@ -111,13 +127,15 @@ class ArticleDetailSerializer(ArticleListSerializer):
         ).data
 
 
-class ArticleMineSerializer(ArticleListSerializer):
+class ArticleMineSerializer(PrivateReviewNoteMixin, ArticleListSerializer):
     class Meta(ArticleListSerializer.Meta):
         fields = ArticleListSerializer.Meta.fields + [
             "status",
             "submitted_at",
             "updated_at",
+            "review_note",
         ]
+        read_only_fields = ["review_note"]
 
 
 class ArticleWriteSerializer(serializers.Serializer):
@@ -198,9 +216,14 @@ class ArticleWriteSerializer(serializers.Serializer):
         return article
 
 
-class ArticleWriteResultSerializer(ArticleMineSerializer):
+class ArticleWriteResultSerializer(ArticleListSerializer):
     class Meta(ArticleMineSerializer.Meta):
-        fields = ArticleMineSerializer.Meta.fields + ["content"]
+        fields = [
+            field
+            for field in ArticleMineSerializer.Meta.fields
+            if field != "review_note"
+        ] + ["content"]
+        read_only_fields = []
 
 
 class ArticleReviewSerializer(serializers.Serializer):

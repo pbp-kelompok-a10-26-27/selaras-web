@@ -113,6 +113,79 @@ class ArticleReviewAPITests(APITestCase):
         self.assertIsNone(self.article.reviewed_at)
         self.assertFalse(Notification.objects.exists())
 
+    def test_rejected_note_is_visible_to_owner_and_admin(self):
+        note = "Tambahkan sumber untuk klaim utama."
+        self.authenticate(self.admin)
+        self.assertEqual(
+            self.review(decision="reject", review_note=note).status_code, 200
+        )
+        url = f"{self.base_url}detail/{self.article.slug}/"
+        for user in (self.author, self.admin):
+            with self.subTest(user=user):
+                self.authenticate(user)
+                detail = self.client.get(url)
+                self.assertEqual(detail.status_code, 200)
+                self.assertEqual(detail.json()["review_note"], note)
+
+        self.authenticate(self.author)
+        mine = self.client.get(f"{self.base_url}mine/?status=REJECTED")
+        self.assertEqual(mine.status_code, 200)
+        self.assertEqual(mine.json()["counts"]["REJECTED"], 1)
+        self.assertEqual(mine.json()["results"][0]["review_note"], note)
+
+        self.authenticate(self.admin)
+        self.assertEqual(self.client.get(f"{self.base_url}mine/").json()["results"], [])
+
+    def test_review_note_stays_private_on_public_detail_and_related_articles(self):
+        outsider = get_user_model().objects.create_user("reader", "reader@example.com")
+        self.authenticate(self.admin)
+        note = "Catatan internal untuk penulis."
+        self.assertEqual(
+            self.review(decision="approve", review_note=note).status_code, 200
+        )
+        related = Article.objects.create(
+            title="Artikel lain",
+            content="Isi artikel lain",
+            category=self.category,
+            author=outsider,
+            status=Article.Status.PUBLISHED,
+        )
+        url = f"{self.base_url}{self.article.slug}/"
+        related_url = f"{self.base_url}detail/{related.slug}/"
+        for user in (None, outsider):
+            with self.subTest(user=user):
+                if user is None:
+                    self.client.credentials()
+                else:
+                    self.authenticate(user)
+                detail = self.client.get(url)
+                self.assertEqual(detail.status_code, 200)
+                self.assertNotIn("review_note", detail.json())
+                listing = self.client.get(self.base_url).json()
+                self.assertTrue(listing)
+                self.assertTrue(all("review_note" not in item for item in listing))
+                related_items = self.client.get(related_url).json()["related_articles"]
+                self.assertEqual(
+                    [item["id"] for item in related_items], [self.article.pk]
+                )
+                self.assertNotIn("review_note", related_items[0])
+
+    def test_rejected_note_does_not_change_private_article_permissions(self):
+        outsider = get_user_model().objects.create_user("reader", "reader@example.com")
+        self.authenticate(self.admin)
+        self.assertEqual(
+            self.review(decision="reject", review_note="Perbarui isi.").status_code,
+            200,
+        )
+        self.client.credentials()
+        url = f"{self.base_url}detail/{self.article.slug}/"
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(f"{self.base_url}mine/").status_code, 401)
+
+        self.authenticate(outsider)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(f"{self.base_url}mine/").json()["results"], [])
+
     def test_review_rejects_every_non_pending_status(self):
         self.authenticate(self.admin)
         for article_status in (
