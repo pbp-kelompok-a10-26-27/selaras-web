@@ -7,6 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.test.client import BOUNDARY, RequestFactory, encode_multipart
 from django.urls import reverse
+from rest_framework.test import APIClient
 
 from apps.challenges.models import Challenge, ChallengeParticipation
 from apps.feeds import views
@@ -609,11 +610,75 @@ class FeedApiTests(TestCase):
         self.assertTrue(own_post_data["liked_by_me"])
         self.assertTrue(own_post_data["is_owner"])
 
-    def test_unauthenticated_requests_use_api_error_shape(self):
+    def test_unauthenticated_users_can_read_feed_but_cannot_create_posts(self):
         self.client.logout()
         response = self.client.get("/api/v1/posts")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["data"][0]["content"], "Progress update")
+        self.assertFalse(payload["data"][0]["is_owner"])
+        self.assertFalse(payload["data"][0]["liked_by_me"])
+        self.assertEqual(payload["meta"]["page"], 1)
+
+        own_posts = self.client.get("/api/v1/posts?mine=true")
+        self.assertEqual(own_posts.status_code, 200)
+        self.assertEqual(own_posts.json()["data"], [])
+
+        response = self.client.post("/api/v1/posts", {"content": "Anonymous post"})
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["error"]["code"], "UNAUTHENTICATED")
+
+    def test_drf_feed_api_supports_public_reads_and_authenticated_interactions(self):
+        api_client = APIClient()
+        response = api_client.get("/api/v1/feed/posts/")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["meta"]["page"], 1)
+        existing_post = next(
+            item for item in payload["data"] if item["id"] == self.post.pk
+        )
+        self.assertEqual(existing_post["content"], "Progress update")
+        self.assertEqual(existing_post["author"]["name"], "other-user")
+
+        login = api_client.post(
+            "/api/v1/feed/auth/",
+            data=json.dumps({"username": "feed-user", "password": "test-password"}),
+            content_type="application/json",
+        )
+        self.assertEqual(login.status_code, 200)
+        token = login.json()["token"]
+        api_client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+
+        created = api_client.post(
+            "/api/v1/feed/posts/",
+            {"content": "Created from the mobile feed"},
+        )
+        self.assertEqual(created.status_code, 201)
+        post_id = created.json()["id"]
+        self.assertTrue(created.json()["is_owner"])
+
+        liked = api_client.post(f"/api/v1/feed/posts/{post_id}/like/")
+        self.assertEqual(liked.status_code, 201)
+        self.assertTrue(liked.json()["data"]["liked"])
+
+        comment = api_client.post(
+            f"/api/v1/feed/posts/{post_id}/comments/",
+            data=json.dumps({"content": "Nice progress"}),
+            content_type="application/json",
+        )
+        self.assertEqual(comment.status_code, 201)
+        self.assertEqual(comment.json()["data"]["content"], "Nice progress")
+
+        api_client.credentials()
+        comments = api_client.get(f"/api/v1/feed/posts/{post_id}/comments/")
+        self.assertEqual(comments.status_code, 200)
+        self.assertEqual(comments.json()["data"][0]["content"], "Nice progress")
+
+        api_client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
+        logged_out = api_client.post("/api/v1/feed/auth/logout/")
+        self.assertEqual(logged_out.status_code, 204)
+        revoked = api_client.post(f"/api/v1/feed/posts/{post_id}/like/")
+        self.assertEqual(revoked.status_code, 401)
 
     def test_htmx_receives_partial_html_and_empty_delete_response(self):
         response = self.client.get("/api/v1/posts", HTTP_HX_REQUEST="true")

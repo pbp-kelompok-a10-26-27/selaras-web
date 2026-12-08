@@ -41,6 +41,8 @@ INSTALLED_APPS = [
     # Libraries
     "django_components",
     "lucide",
+    "rest_framework",
+    "rest_framework.authtoken",
     # Internal Apps
     "apps.core",
     "apps.accounts",
@@ -51,6 +53,13 @@ INSTALLED_APPS = [
     "apps.helpdesk",
     "apps.dashboard",
 ]
+
+REST_FRAMEWORK = {
+    "DEFAULT_THROTTLE_RATES": {
+        "feed_login": "10/min",
+        "feed_write": "60/min",
+    }
+}
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -167,3 +176,4 @@ AUTH_USER_MODEL = "accounts.User"
 LOGIN_URL = "accounts:login"
 LOGIN_REDIRECT_URL = "home"
 LOGOUT_REDIRECT_URL = "home"
+CSRF_FAILURE_VIEW = "apps.articles.views.csrf_failure"
