@@ -306,6 +306,35 @@ class FeedApiTests(TestCase):
         self.assertEqual(data[0]["replies"][0]["content"], "Reply")
         self.assertNotIn("replies", data[0]["replies"][0])
 
+    def test_comment_and_post_authors_carry_username_and_photo(self):
+        self.other_user.first_name = "Budi"
+        self.other_user.avatar = SimpleUploadedFile(
+            "me.png", b"png", content_type="image/png"
+        )
+        self.other_user.save()
+        post = Post.objects.create(author=self.other_user, content="Hello")
+        root = Comment.objects.create(post=post, author=self.other_user, content="Hi")
+        Comment.objects.create(
+            post=post, author=self.user, parent=root, content="Reply"
+        )
+
+        comments = self.client.get(f"/api/v1/feed/posts/{post.pk}/comments/").json()[
+            "data"
+        ]
+        author = comments[0]["author"]
+        self.assertEqual(author["name"], "Budi")
+        self.assertEqual(author["username"], "other-user")
+        self.assertTrue(author["avatar_url"].startswith("http://testserver/media/"))
+        # A reply from someone without a photo still has an (empty) one
+        reply_author = comments[0]["replies"][0]["author"]
+        self.assertEqual(reply_author["username"], "feed-user")
+        self.assertEqual(reply_author["avatar_url"], "")
+
+        listing = self.client.get("/api/v1/feed/posts/").json()["data"]
+        mine = next(item for item in listing if item["id"] == str(post.pk))
+        self.assertEqual(mine["author"]["username"], "other-user")
+        self.assertTrue(mine["author"]["avatar_url"].endswith(".png"))
+
     def test_get_comment_json_returns_serialized_comments(self):
         comment = Comment.objects.create(
             post=self.post,

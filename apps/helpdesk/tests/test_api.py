@@ -251,6 +251,29 @@ class TicketMessageTests(HelpdeskApiTestBase):
         listing = self.client.get(self.url(self.mine, "messages/"))
         self.assertEqual(len(listing.data), 1)
 
+    def test_authors_carry_username_and_photo(self):
+        self.user.avatar = "avatars/sari.png"
+        self.user.save()
+        self.mine.assigned_to = self.admin
+        self.mine.save()
+        TicketMessage.objects.create(ticket=self.mine, author=self.user, message="Hi")
+        TicketMessage.objects.create(
+            ticket=self.mine, author=self.admin, message="On it", is_admin_response=True
+        )
+        self.login(self.user)
+
+        first, second = self.client.get(self.url(self.mine, "messages/")).data
+        self.assertEqual(first["author"]["username"], "sari")
+        self.assertEqual(
+            first["author"]["avatar_url"], "http://testserver/media/avatars/sari.png"
+        )
+        self.assertEqual(second["author"]["username"], "admin")
+        self.assertEqual(second["author"]["avatar_url"], "")
+
+        detail = self.client.get(self.url(self.mine)).data
+        self.assertEqual(detail["requester"]["username"], "sari")
+        self.assertEqual(detail["assignee"]["username"], "admin")
+
     def test_assigned_admin_can_reply_and_is_marked(self):
         self.mine.assigned_to = self.admin
         self.mine.save()

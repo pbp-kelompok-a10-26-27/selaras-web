@@ -74,9 +74,20 @@ class FeedTokenLogoutView(APIView):
 class FeedAuthorSerializer(serializers.Serializer):
     id = serializers.CharField(source="pk")
     name = serializers.SerializerMethodField()
+    username = serializers.CharField(source="get_username")
+    avatar_url = serializers.SerializerMethodField()
 
     def get_name(self, user):
         return user.get_full_name().strip() or user.get_username()
+
+    def get_avatar_url(self, user):
+        """The profile photo's full address, or "" when there is none."""
+        if not user.avatar:
+            return ""
+        request = self.context.get("request")
+        return (
+            request.build_absolute_uri(user.avatar.url) if request else user.avatar.url
+        )
 
 
 class FeedPostSerializer(serializers.ModelSerializer):
