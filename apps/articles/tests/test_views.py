@@ -1049,6 +1049,7 @@ class ArticleReadAPITests(APITestCase):
                                     "slug": self.tag.slug,
                                 }
                             ],
+                            "age_category": "all",
                             "author_name": self.admin.display_name,
                             "image_url": None,
                             "read_by_me": False,

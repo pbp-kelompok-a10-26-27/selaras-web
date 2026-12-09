@@ -83,6 +83,7 @@ class ArticleForm(forms.ModelForm):
             "summary",
             "content",
             "category",
+            "age_category",
             "tags",
             "image",
         )
@@ -109,6 +110,19 @@ class ArticleForm(forms.ModelForm):
         self.fields["tags"].queryset = Tag.objects.order_by("name")
         self.fields["tags"].required = False
         self.fields["image"].required = False
+        # Left out means for everyone
+        self.fields["age_category"].required = False
+
+    def clean_age_category(self):
+        return self.cleaned_data.get("age_category") or Article.AgeCategory.ALL
+
+    def age_category_options(self):
+        return {str(label): value for value, label in Article.AgeCategory.choices}
+
+    @property
+    def selected_age_category_label(self):
+        chosen = self["age_category"].value() or Article.AgeCategory.ALL
+        return str(Article.AgeCategory(chosen).label)
 
     def category_options(self):
         """Label -> value pairs for the dropdown component (the value is a string)."""
