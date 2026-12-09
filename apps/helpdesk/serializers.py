@@ -14,11 +14,21 @@ from .views import (
 REPLY_PREVIEW_LENGTH = 160
 
 
-def user_brief(user) -> dict | None:
-    """Just enough about a person to show their name and role, never contact data."""
+def user_brief(user, request=None) -> dict | None:
+    """Just enough about a person to show who they are, never contact data."""
     if user is None:
         return None
-    return {"name": user.display_name, "role": user.get_role_display()}
+    avatar = ""
+    if user.avatar:
+        avatar = (
+            request.build_absolute_uri(user.avatar.url) if request else user.avatar.url
+        )
+    return {
+        "name": user.display_name,
+        "username": user.get_username(),
+        "avatar_url": avatar,
+        "role": user.get_role_display(),
+    }
 
 
 class TicketListSerializer(serializers.ModelSerializer):
@@ -50,7 +60,7 @@ class TicketListSerializer(serializers.ModelSerializer):
         ]
 
     def get_assignee(self, ticket):
-        return user_brief(ticket.assigned_to)
+        return user_brief(ticket.assigned_to, self.context.get("request"))
 
     def get_messages_count(self, ticket) -> int:
         # The list view annotates this; fall back to a query for a lone ticket
@@ -94,7 +104,7 @@ class TicketDetailSerializer(TicketListSerializer):
         ]
 
     def get_requester(self, ticket):
-        return user_brief(ticket.requester)
+        return user_brief(ticket.requester, self.context.get("request"))
 
     def get_can_reply(self, ticket) -> bool:
         user = self.context["request"].user
@@ -174,7 +184,7 @@ class TicketMessageSerializer(serializers.ModelSerializer):
         ]
 
     def get_author(self, message):
-        return user_brief(message.author)
+        return user_brief(message.author, self.context.get("request"))
 
     def get_is_own(self, message) -> bool:
         return message.author_id == self.context["request"].user.id
