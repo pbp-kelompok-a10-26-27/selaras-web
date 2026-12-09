@@ -434,6 +434,29 @@ class Command(BaseCommand):
                 goal_target=target,
                 badge=b.get(badge) if badge else None,
             )
+        # Challenge TODO steps, so the checklist and its celebration can be tried
+        from apps.challenges.models import ChallengeTodo
+
+        demo_todos = {
+            "checkin": [
+                "Bawa tumbler sendiri",
+                "Tolak sedotan plastik",
+                "Bawa tas belanja kain",
+                "Bawa bekal dari rumah",
+                "Pilah sampah plastikmu",
+            ],
+            "checkin-long": [
+                "Bersepeda ke tempat belajar atau kerja",
+                "Catat jarak tempuhmu",
+                "Ajak satu teman bersepeda",
+            ],
+        }
+        for key, titles in demo_todos.items():
+            for position, title in enumerate(titles):
+                ChallengeTodo.objects.create(
+                    challenge=self.challenges[key], title=title, position=position
+                )
+
         # Edge: a description with markup that must be escaped
         Challenge.objects.filter(pk=self.challenges["huge"].pk).update(
             description=f"Uji escape: {XSS}"

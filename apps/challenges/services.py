@@ -37,6 +37,49 @@ def get_progress(participation):
     }
 
 
+# ------------------------------------------------------------------ TODO
+
+
+def todo_progress(participation):
+    """Berapa langkah TODO yang sudah dicentang: {done, total, percent}."""
+    challenge = participation.challenge if participation else None
+    return _todo_counts(
+        challenge,
+        set(participation.todo_completions.values_list("todo_id", flat=True))
+        if participation
+        else set(),
+    )
+
+
+def _todo_counts(challenge, done_ids):
+    ids = set(challenge.todos.values_list("pk", flat=True)) if challenge else set()
+    total = len(ids)
+    done = len(ids & done_ids)
+    return {
+        "done": done,
+        "total": total,
+        "percent": int(done * 100 / total) if total else 0,
+    }
+
+
+@transaction.atomic
+def set_todo(participation, todo, done):
+    """Centang atau batalkan satu langkah.
+
+    Mengembalikan (baru dicentang, lencana baru atau None). Langkah terakhir yang
+    dicentang menyelesaikan challenge; membatalkan centang tidak mencabutnya.
+    """
+    if not done:
+        participation.todo_completions.filter(todo=todo).delete()
+        return False, None
+    _, created = participation.todo_completions.get_or_create(todo=todo)
+    badge = None
+    progress = todo_progress(participation)
+    if progress["done"] == progress["total"] and participation.completed_at is None:
+        badge = complete(participation)
+    return created, badge
+
+
 def evaluate(participation):
     """Ukur progres dan tandai selesai begitu target tercapai.
 

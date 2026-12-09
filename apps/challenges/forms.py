@@ -1,6 +1,9 @@
 from django import forms
 
-from .models import Badge, Challenge, CommunityGoal
+from .models import Badge, Challenge, ChallengeTodo, CommunityGoal
+
+MAX_TODOS = 20
+MAX_TODO_LENGTH = 120
 
 INPUT_CLASSES = (
     "w-full rounded-xl border border-neutral-400 bg-neutral-50 px-4 py-3 "
@@ -30,6 +33,22 @@ CHECKBOX_CLASSES = (
 
 class ChallengeForm(forms.ModelForm):
     """Form challenge untuk admin."""
+
+    todos = forms.CharField(
+        required=False,
+        label="Daftar TODO",
+        help_text=(
+            "Satu langkah per baris (maksimal "
+            f"{MAX_TODOS}). Peserta mencentangnya satu per satu."
+        ),
+        widget=forms.Textarea(
+            attrs={
+                "rows": 5,
+                "placeholder": "Bawa tumbler sendiri\nTolak sedotan plastik",
+                "class": TEXTAREA_CLASSES,
+            }
+        ),
+    )
 
     class Meta:
         model = Challenge
@@ -102,10 +121,53 @@ class ChallengeForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial["todos"] = "\n".join(
+                self.instance.todos.values_list("title", flat=True)
+            )
         self.fields["badge"].queryset = Badge.objects.order_by("name")
         self.fields["badge"].empty_label = "Tanpa lencana"
         # Tanpa jenis target, challenge dianggap check-in
         self.fields["goal_type"].required = False
+
+    def clean_todos(self):
+        titles, seen = [], set()
+        for line in self.cleaned_data.get("todos", "").splitlines():
+            title = " ".join(line.split())
+            if title and title.lower() not in seen:
+                seen.add(title.lower())
+                titles.append(title)
+        if len(titles) > MAX_TODOS:
+            raise forms.ValidationError(f"Maksimal {MAX_TODOS} langkah TODO.")
+        if any(len(title) > MAX_TODO_LENGTH for title in titles):
+            raise forms.ValidationError(
+                f"Satu langkah maksimal {MAX_TODO_LENGTH} karakter."
+            )
+        return titles
+
+    def save(self, commit=True):
+        challenge = super().save(commit=commit)
+        if commit:
+            self._save_todos(challenge)
+        return challenge
+
+    def _save_todos(self, challenge):
+        """Samakan daftar dengan isi kolom. Langkah yang judulnya tetap dipertahankan
+        agar centang peserta tidak hilang."""
+        titles = self.cleaned_data.get("todos", [])
+        existing = {todo.title.lower(): todo for todo in challenge.todos.all()}
+        keep = set()
+        for position, title in enumerate(titles):
+            todo = existing.get(title.lower())
+            if todo is None:
+                todo = ChallengeTodo.objects.create(
+                    challenge=challenge, title=title, position=position
+                )
+            elif todo.position != position or todo.title != title:
+                todo.position, todo.title = position, title
+                todo.save(update_fields=("position", "title", "updated_at"))
+            keep.add(todo.pk)
+        challenge.todos.exclude(pk__in=keep).delete()
 
     def clean_goal_type(self):
         return self.cleaned_data.get("goal_type") or Challenge.GoalType.CHECK_IN
