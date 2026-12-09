@@ -9,6 +9,8 @@ from .api_views import (
     MeAPIView,
     PasswordChangeAPIView,
     PasswordResetAPIView,
+    PersonalizationAPIView,
+    PersonalizationOptionsAPIView,
     ProfileSummaryAPIView,
     RegisterAPIView,
 )
@@ -25,6 +27,16 @@ urlpatterns = [
     # Profile
     path("me/", MeAPIView.as_view(), name="me"),
     path("me/summary/", ProfileSummaryAPIView.as_view(), name="me-summary"),
+    path(
+        "personalization/options/",
+        PersonalizationOptionsAPIView.as_view(),
+        name="personalization-options",
+    ),
+    path(
+        "me/personalization/",
+        PersonalizationAPIView.as_view(),
+        name="me-personalization",
+    ),
     path("me/avatar/", AvatarAPIView.as_view(), name="me-avatar"),
     # Badges
     path("me/badges/", BadgeCollectionAPIView.as_view(), name="me-badges"),
