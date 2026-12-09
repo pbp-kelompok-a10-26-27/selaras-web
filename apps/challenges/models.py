@@ -178,6 +178,42 @@ class ChallengeProgress(TimeStamp):
         ]
 
 
+class ChallengeTodo(TimeStamp):
+    """Satu langkah dalam daftar TODO challenge, dibuat admin."""
+
+    challenge = models.ForeignKey(
+        Challenge, on_delete=models.CASCADE, related_name="todos"
+    )
+    title = models.CharField(max_length=120)
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ("position", "id")
+
+    def __str__(self):
+        return self.title
+
+
+class TodoCompletion(TimeStamp):
+    """Langkah yang sudah dicentang seorang peserta."""
+
+    participation = models.ForeignKey(
+        ChallengeParticipation,
+        on_delete=models.CASCADE,
+        related_name="todo_completions",
+    )
+    todo = models.ForeignKey(
+        ChallengeTodo, on_delete=models.CASCADE, related_name="completions"
+    )
+
+    class Meta:
+        constraints = [
+            UniqueConstraint(
+                fields=("participation", "todo"), name="unique_todo_completion"
+            )
+        ]
+
+
 class UserBadge(TimeStamp):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="badges"

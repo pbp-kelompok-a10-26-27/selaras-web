@@ -3,6 +3,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.formats import date_format
 from rest_framework import generics, status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -12,6 +13,7 @@ from .models import (
     Challenge,
     ChallengeParticipation,
     ChallengeProgress,
+    ChallengeTodo,
     UserBadge,
 )
 from .serializers import (
@@ -441,3 +443,125 @@ class WeatherAdviceAPIView(APIView):
         lat = request.query_params.get("lat")
         lon = request.query_params.get("lon")
         return Response(get_current_weather_suggestion(lat=lat, lon=lon))
+
+
+def _todo_rows(challenge, done_ids):
+    return [
+        {"id": todo.pk, "title": todo.title, "done": todo.pk in done_ids}
+        for todo in challenge.todos.all()
+    ]
+
+
+class ChallengeTodoListAPIView(APIView):
+    """Langkah TODO sebuah challenge, dengan centang milik pengguna jika ikut."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request, slug):
+        challenge = get_object_or_404(Challenge, slug=slug, is_published=True)
+        participation = None
+        if request.user.is_authenticated:
+            participation = ChallengeParticipation.objects.filter(
+                challenge=challenge, user=request.user
+            ).first()
+        done_ids = (
+            set(participation.todo_completions.values_list("todo_id", flat=True))
+            if participation
+            else set()
+        )
+        return Response(
+            {
+                "joined": participation is not None,
+                "completed": bool(participation and participation.completed_at),
+                "todos": _todo_rows(challenge, done_ids),
+                "progress": services.todo_progress(participation)
+                if participation
+                else {
+                    "done": 0,
+                    "total": challenge.todos.count(),
+                    "percent": 0,
+                },
+            }
+        )
+
+
+class ChallengeTodoAPIView(APIView):
+    """POST mencentang satu langkah, DELETE membatalkan centangnya."""
+
+    permission_classes = [IsAuthenticated]
+
+    def _change(self, request, slug, todo_id, done):
+        challenge = get_object_or_404(Challenge, slug=slug, is_published=True)
+        todo = get_object_or_404(ChallengeTodo, pk=todo_id, challenge=challenge)
+        participation = ChallengeParticipation.objects.filter(
+            challenge=challenge, user=request.user
+        ).first()
+        if participation is None:
+            raise PermissionDenied("Gabung challenge ini dulu, ya.")
+        if challenge.status != "active":
+            return Response(
+                {"detail": "Challenge ini tidak sedang berjalan."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        newly_done, badge = services.set_todo(participation, todo, done)
+        participation.refresh_from_db()
+        done_ids = set(participation.todo_completions.values_list("todo_id", flat=True))
+        return Response(
+            {
+                "todo": {"id": todo.pk, "title": todo.title, "done": done},
+                "newly_done": newly_done,
+                "progress": services.todo_progress(participation),
+                "challenge_completed": participation.completed_at is not None,
+                "newly_earned_badge": (
+                    BadgeSerializer(badge).data if badge is not None else None
+                ),
+                "todos": _todo_rows(challenge, done_ids),
+            }
+        )
+
+    def post(self, request, slug, todo_id):
+        return self._change(request, slug, todo_id, True)
+
+    def delete(self, request, slug, todo_id):
+        return self._change(request, slug, todo_id, False)
+
+
+class MyTodoChallengesAPIView(APIView):
+    """Challenge yang diikuti pengguna dan punya TODO, beserta progresnya."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        participations = (
+            ChallengeParticipation.objects.filter(
+                user=request.user, challenge__is_published=True
+            )
+            .select_related("challenge")
+            .prefetch_related("challenge__todos", "todo_completions")
+            .order_by("completed_at", "challenge__end_date")
+        )
+        rows = []
+        for participation in participations:
+            todos = list(participation.challenge.todos.all())
+            if not todos:
+                continue
+            done_ids = {c.todo_id for c in participation.todo_completions.all()}
+            total = len(todos)
+            done = sum(1 for todo in todos if todo.pk in done_ids)
+            upcoming = next((t for t in todos if t.pk not in done_ids), None)
+            rows.append(
+                {
+                    "slug": participation.challenge.slug,
+                    "title": participation.challenge.title,
+                    "status": participation.challenge.status,
+                    "end_date": participation.challenge.end_date,
+                    "completed": participation.completed_at is not None,
+                    "progress": {
+                        "done": done,
+                        "total": total,
+                        "percent": int(done * 100 / total),
+                    },
+                    "next_todo": upcoming.title if upcoming else None,
+                }
+            )
+        return Response({"results": rows})

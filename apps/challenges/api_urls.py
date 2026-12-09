@@ -7,8 +7,11 @@ from .api_views import (
     ChallengeLeaveAPIView,
     ChallengeListAPIView,
     ChallengeProgressAPIView,
+    ChallengeTodoAPIView,
+    ChallengeTodoListAPIView,
     CommunityGoalListAPIView,
     FeaturedBadgeAPIView,
+    MyTodoChallengesAPIView,
     WeatherAdviceAPIView,
 )
 
@@ -23,10 +26,21 @@ urlpatterns = [
         CommunityGoalListAPIView.as_view(),
         name="community-goal-list",
     ),
+    path("my-todos/", MyTodoChallengesAPIView.as_view(), name="my-todos"),
     path("weather/", WeatherAdviceAPIView.as_view(), name="weather"),
     path("<slug:slug>/", ChallengeDetailAPIView.as_view(), name="challenge-detail"),
     path("<slug:slug>/join/", ChallengeJoinAPIView.as_view(), name="challenge-join"),
     path("<slug:slug>/leave/", ChallengeLeaveAPIView.as_view(), name="challenge-leave"),
+    path(
+        "<slug:slug>/todos/",
+        ChallengeTodoListAPIView.as_view(),
+        name="challenge-todos",
+    ),
+    path(
+        "<slug:slug>/todos/<int:todo_id>/",
+        ChallengeTodoAPIView.as_view(),
+        name="challenge-todo",
+    ),
     path(
         "<slug:slug>/progress/",
         ChallengeProgressAPIView.as_view(),
