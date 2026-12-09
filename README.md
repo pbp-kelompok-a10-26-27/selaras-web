@@ -12,6 +12,7 @@ Proyek ini dikembangkan sebagai **proyek kelompok setengah semester** pada mata 
 
 > [Link Deployment](https://steven-dyanizha-selaras-web.pws.cs.ui.ac.id) | 
 > [Link Figma](https://www.figma.com/design/ehFwOVTAobEXuoefdRIzAf/SELARAS?m=auto&t=sxvETIX5yQbqtG7z-6)
+> [Link Video Demo](https://drive.google.com/file/d/1sujB1XMQ8gvAp0vu12qVYcy5Jrxwrk9z/view?usp=sharing)
 
 ---
 
