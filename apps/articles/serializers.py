@@ -69,6 +69,7 @@ class ArticleListSerializer(serializers.ModelSerializer):
             "summary",
             "category",
             "tags",
+            "age_category",
             "author_name",
             "image_url",
             "published_at",

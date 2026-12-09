@@ -21,6 +21,25 @@ class User(AbstractUser, TimeStamp):
         ADMIN = "admin", "Admin"
         USER = "user", "Pengguna"
 
+    class Gender(models.TextChoices):
+        FEMALE = "female", "Perempuan"
+        MALE = "male", "Laki-laki"
+        PRIVATE = "private", "Pilih tidak menyebutkan"
+
+    class AgeGroup(models.TextChoices):
+        UNDER_18 = "under_18", "Di bawah 18"
+        AGE_18_24 = "18_24", "18–24"
+        AGE_25_34 = "25_34", "25–34"
+        AGE_35_PLUS = "35_plus", "35 ke atas"
+
+    class Profession(models.TextChoices):
+        SCHOOL = "school", "Pelajar"
+        COLLEGE = "college", "Mahasiswa"
+        EMPLOYEE = "employee", "Karyawan"
+        ENTREPRENEUR = "entrepreneur", "Wirausaha"
+        HOMEMAKER = "homemaker", "Ibu/Bapak rumah tangga"
+        OTHER = "other", "Lainnya"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     role = models.CharField(
         max_length=10, choices=Role.choices, default=Role.USER, db_index=True
@@ -28,6 +47,15 @@ class User(AbstractUser, TimeStamp):
     email = models.EmailField(_("email"), unique=True)
     bio = models.CharField(_("bio"), max_length=200, blank=True, null=True)  # noqa: DJ001
     avatar = models.FileField(_("avatar"), upload_to="avatars/", blank=True)
+    # Personalisation, all optional: asked once after sign-up, used to tailor Beranda
+    gender = models.CharField(max_length=10, choices=Gender.choices, blank=True)
+    age_group = models.CharField(max_length=10, choices=AgeGroup.choices, blank=True)
+    profession = models.CharField(max_length=15, choices=Profession.choices, blank=True)
+    interests = models.ManyToManyField(
+        "articles.Tag", related_name="interested_users", blank=True
+    )
+    # Set when they finish or skip the personalisation steps
+    personalized_at = models.DateTimeField(null=True, blank=True)
 
     objects = UserManager()
 

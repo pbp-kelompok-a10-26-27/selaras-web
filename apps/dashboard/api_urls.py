@@ -23,6 +23,8 @@ from .api_views import (
     AdminUserListAPIView,
     HomeAPIView,
     OverviewAPIView,
+    SearchAPIView,
+    TrendingAPIView,
 )
 
 app_name = "dashboard_drf"
@@ -30,6 +32,8 @@ app_name = "dashboard_drf"
 urlpatterns = [
     # The signed-in user's home screen (the only route that is not admin-only)
     path("home/", HomeAPIView.as_view(), name="home"),
+    path("search/", SearchAPIView.as_view(), name="search"),
+    path("trending/", TrendingAPIView.as_view(), name="trending"),
     path("overview/", OverviewAPIView.as_view(), name="overview"),
     # Helpdesk
     path("helpdesk/tickets/", AdminTicketListAPIView.as_view(), name="ticket-list"),

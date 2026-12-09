@@ -33,6 +33,7 @@ from apps.helpdesk.views import can_post_message, can_reply_to_ticket
 from apps.notifications.models import Notification
 from apps.notifications.services import notify
 
+from .discovery import build_trending, search
 from .home import build_home
 from .serializers import (
     AdminArticleSerializer,
@@ -119,6 +120,26 @@ def _search(request) -> str:
 
 
 # ========================================================================== home
+
+
+class SearchAPIView(APIView):
+    """GET ?q=: articles by title and challenges by name. Public, like home."""
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response(search(request.query_params.get("q", "")))
+
+
+class TrendingAPIView(APIView):
+    """GET: what is popular right now (feeds, articles, challenges, campaigns)."""
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response(build_trending(request))
 
 
 class HomeAPIView(APIView):

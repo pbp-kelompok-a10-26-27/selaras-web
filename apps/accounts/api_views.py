@@ -10,6 +10,9 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.articles.models import Tag
+
+from .models import User
 from .serializers import (
     AvatarUploadSerializer,
     EarnedBadgeSerializer,
@@ -18,6 +21,7 @@ from .serializers import (
     LoginSerializer,
     PasswordChangeSerializer,
     PasswordResetRequestSerializer,
+    PersonalizationSerializer,
     ProfileUpdateSerializer,
     RegisterSerializer,
     UserSerializer,
@@ -173,6 +177,45 @@ class MeAPIView(AuthenticatedAPIView, generics.RetrieveUpdateAPIView):
 
     def get_object(self):
         return self.request.user
+
+
+class PersonalizationOptionsAPIView(APIView):
+    """GET: the choices offered by the personalisation steps. Public."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        def choices(enum):
+            return [
+                {"value": value, "label": str(label)} for value, label in enum.choices
+            ]
+
+        return Response(
+            {
+                "genders": choices(User.Gender),
+                "age_groups": choices(User.AgeGroup),
+                "professions": choices(User.Profession),
+                "interests": [
+                    {"slug": tag.slug, "name": tag.name}
+                    for tag in Tag.objects.filter(is_interest=True).order_by("id")
+                ],
+            }
+        )
+
+
+class PersonalizationAPIView(AuthenticatedAPIView):
+    """PATCH: save the personalisation answers (all optional); returns the profile.
+
+    An empty body skips the steps, which still marks them as done."""
+
+    def patch(self, request):
+        serializer = PersonalizationSerializer(
+            request.user, data=request.data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        return Response(UserSerializer(user, context={"request": request}).data)
 
 
 class ProfileSummaryAPIView(AuthenticatedAPIView):
