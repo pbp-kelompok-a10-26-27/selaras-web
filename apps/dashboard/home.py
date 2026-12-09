@@ -4,6 +4,7 @@ what they were doing, plus what is worth doing next.
 Guests get the public sections only; ``profile`` and ``todo`` are ``None``.
 """
 
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from apps.accounts.services import (
@@ -14,9 +15,10 @@ from apps.accounts.services import (
 from apps.articles.models import Article, ArticleRead
 from apps.challenges.models import ChallengeProgress
 from apps.challenges.services import active_progress, community_goals
-from apps.donations.models import Campaign, Donation
-from apps.donations.services import campaign_progress_percent, campaign_queryset
+from apps.donations.models import Donation
 from apps.helpdesk.models import Ticket
+
+from .discovery import build_trending, campaign_item, open_campaigns
 
 SECTION_SIZE = 5
 GOAL_SIZE = 3
@@ -33,6 +35,9 @@ def build_home(request) -> dict:
         "articles": _suggestions(request),
         "campaigns": _campaigns(request),
         "goals": _goals(user),
+        "trending": build_trending(request),
+        # Articles above are picked for this user's age and interests
+        "personalized": signed_in and user.personalized_at is not None,
     }
 
 
@@ -128,38 +133,35 @@ def _recent_reads(request):
 
 
 def _suggestions(request):
-    """The newest published articles the user has not read yet."""
+    """Articles the user has not read yet. Members who shared their age only get
+    articles for it, and their interests come first, then the newest."""
     articles = Article.objects.filter(status=Article.Status.PUBLISHED)
-    if request.user.is_authenticated:
-        articles = articles.exclude(reads__user=request.user)
-    articles = articles.select_related("category").order_by(
-        "-published_at", "-created_at"
-    )
-    return [_article(request, article) for article in articles[:SECTION_SIZE]]
+    user = request.user
+    interests = []
+    if user.is_authenticated:
+        articles = articles.exclude(reads__user=user)
+        if user.age_group:
+            articles = articles.filter(
+                Q(age_category=Article.AgeCategory.ALL) | Q(age_category=user.age_group)
+            )
+        interests = list(user.interests.values_list("pk", flat=True))
+    articles = articles.select_related("category")
+    order = ["-published_at", "-created_at"]
+    if interests:
+        articles = articles.annotate(
+            matches=Count("tags", filter=Q(tags__in=interests), distinct=True)
+        )
+        order.insert(0, "-matches")
+    return [
+        _article(request, article)
+        for article in articles.order_by(*order)[:SECTION_SIZE]
+    ]
 
 
 def _campaigns(request):
     """Campaigns that take donations right now, the ones ending soonest first."""
-    now = timezone.now()
-    campaigns = (
-        campaign_queryset()
-        .filter(status=Campaign.Status.PUBLISHED)
-        .exclude(starts_at__gt=now)
-        .exclude(ends_at__lt=now)
-        .order_by("ends_at", "-created_at")[:SECTION_SIZE]
-    )
-    return [
-        {
-            "slug": campaign.slug,
-            "title": campaign.title,
-            "image_url": _absolute(request, campaign.image),
-            "target_amount": str(campaign.target_amount),
-            "collected": str(campaign.approved_total),
-            "percent": int(campaign_progress_percent(campaign)),
-            "ends_at": campaign.ends_at,
-        }
-        for campaign in campaigns
-    ]
+    campaigns = open_campaigns().order_by("ends_at", "-created_at")[:SECTION_SIZE]
+    return [campaign_item(request, campaign) for campaign in campaigns]
 
 
 def _goals(user):
