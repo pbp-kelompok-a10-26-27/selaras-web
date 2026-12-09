@@ -218,7 +218,9 @@ class Command(BaseCommand):
             campaigns.delete()
             Article.objects.filter(author__in=users).delete()
             ArticleCategory.objects.filter(slug__startswith="demo-").delete()
-            Tag.objects.filter(name__in=TAGS, articles__isnull=True).delete()
+            Tag.objects.filter(
+                name__in=TAGS, articles__isnull=True, is_interest=False
+            ).delete()
             Challenge.objects.filter(slug__startswith="demo-").delete()
             CommunityGoal.objects.filter(
                 title__in=[goal[0] for goal in COMMUNITY_GOALS]
@@ -432,6 +434,29 @@ class Command(BaseCommand):
                 goal_target=target,
                 badge=b.get(badge) if badge else None,
             )
+        # Challenge TODO steps, so the checklist and its celebration can be tried
+        from apps.challenges.models import ChallengeTodo
+
+        demo_todos = {
+            "checkin": [
+                "Bawa tumbler sendiri",
+                "Tolak sedotan plastik",
+                "Bawa tas belanja kain",
+                "Bawa bekal dari rumah",
+                "Pilah sampah plastikmu",
+            ],
+            "checkin-long": [
+                "Bersepeda ke tempat belajar atau kerja",
+                "Catat jarak tempuhmu",
+                "Ajak satu teman bersepeda",
+            ],
+        }
+        for key, titles in demo_todos.items():
+            for position, title in enumerate(titles):
+                ChallengeTodo.objects.create(
+                    challenge=self.challenges[key], title=title, position=position
+                )
+
         # Edge: a description with markup that must be escaped
         Challenge.objects.filter(pk=self.challenges["huge"].pk).update(
             description=f"Uji escape: {XSS}"
@@ -504,7 +529,12 @@ class Command(BaseCommand):
         from apps.articles.models import Article, ArticleCategory, ArticleRead, Tag
 
         S = Article.Status
-        tags = {name: Tag.objects.get_or_create(name=name)[0] for name in TAGS}
+        # Tag names are unique ignoring case, and some are also sign-up interests
+        tags = {
+            name: Tag.objects.filter(name__iexact=name).first()
+            or Tag.objects.create(name=name)
+            for name in TAGS
+        }
         categories = {
             name: ArticleCategory.objects.get_or_create(name=name)[0]
             for name in ("Lingkungan", "Konsumsi Sadar", "Energi", "Pangan & Kebun")

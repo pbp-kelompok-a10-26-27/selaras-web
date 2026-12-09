@@ -6,6 +6,12 @@ from apps.core.models import TimeStamp
 from apps.core.utils import include_slug_in_update_fields, set_unique_slug
 
 
+def interest_name(name: str) -> str:
+    """Each word capitalised, single-spaced: "makanan  BERKELANJUTAN" becomes
+    "Makanan Berkelanjutan"."""
+    return " ".join(word[:1].upper() + word[1:].lower() for word in name.split())
+
+
 class ArticleCategory(TimeStamp):
     name = models.CharField(max_length=100, unique=True)
     slug = models.SlugField(max_length=120, unique=True, blank=True)
@@ -22,6 +28,8 @@ class ArticleCategory(TimeStamp):
 class Tag(TimeStamp):
     name = models.CharField(max_length=100)
     slug = models.SlugField(max_length=120, unique=True, blank=True)
+    # Curated tags people can pick as an interest when they personalise their account
+    is_interest = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -29,6 +37,9 @@ class Tag(TimeStamp):
         ]
 
     def save(self, *args, **kwargs):
+        if self.is_interest:
+            # Shown as a choice in the app: "Makanan Berkelanjutan"
+            self.name = interest_name(self.name)
         if set_unique_slug(self, self.name, "name", 120, "tag"):
             include_slug_in_update_fields(kwargs)
         super().save(*args, **kwargs)
@@ -38,6 +49,13 @@ class Tag(TimeStamp):
 
 
 class Article(TimeStamp):
+    class AgeCategory(models.TextChoices):
+        ALL = "all", "Semua usia"
+        UNDER_18 = "under_18", "Di bawah 18 tahun"
+        AGE_18_24 = "18_24", "18–24 tahun"
+        AGE_25_34 = "25_34", "25–34 tahun"
+        AGE_35_PLUS = "35_plus", "35 tahun ke atas"
+
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "Draf"
         # Tulisan pengguna yang menunggu ditinjau admin
@@ -56,6 +74,12 @@ class Article(TimeStamp):
         related_name="articles",
     )
     tags = models.ManyToManyField(Tag, related_name="articles", blank=True)
+    age_category = models.CharField(
+        max_length=10,
+        choices=AgeCategory.choices,
+        default=AgeCategory.ALL,
+        db_index=True,
+    )
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

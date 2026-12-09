@@ -50,6 +50,13 @@
         {% if form.description.errors %}<p class="font-sans text-xs font-medium text-tertiary-700">{{ form.description.errors.0 }}</p>{% endif %}
       </div>
 
+      <div class="flex flex-col gap-1.5">
+        <label for="{{ form.todos.id_for_label }}" class="font-sans text-sm font-semibold text-foreground">{{ form.todos.label }}</label>
+        {{ form.todos }}
+        <p class="font-sans text-xs text-neutral-800">{{ form.todos.help_text }}</p>
+        {% if form.todos.errors %}<p class="font-sans text-xs font-medium text-tertiary-700">{{ form.todos.errors.0 }}</p>{% endif %}
+      </div>
+
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6">
         <div class="flex flex-col gap-1.5">
           <label for="{{ form.start_date.id_for_label }}" class="font-sans text-sm font-semibold text-foreground">{{ form.start_date.label }} <span class="text-tertiary-700" aria-hidden="true">*</span></label>

@@ -74,17 +74,20 @@ def _delete_response(request):
     return HttpResponse(status=204)
 
 
-def _api_endpoint(methods, roles=("user", "admin")):
+def _api_endpoint(methods, roles=("user", "admin"), allow_anonymous=False):
     def decorate(view):
         @wraps(view)
         def wrapped(request, *args, **kwargs):
-            if not request.user.is_authenticated:
+            if not request.user.is_authenticated and not allow_anonymous:
                 return _error(
                     request, 401, "UNAUTHENTICATED", "Autentikasi diperlukan."
                 )
-            role = "admin" if is_admin(request.user) else request.user.role
-            if role not in roles:
-                return _error(request, 403, "FORBIDDEN_ROLE", "Peran tidak diizinkan.")
+            if request.user.is_authenticated:
+                role = "admin" if is_admin(request.user) else request.user.role
+                if role not in roles:
+                    return _error(
+                        request, 403, "FORBIDDEN_ROLE", "Peran tidak diizinkan."
+                    )
             if request.method not in methods:
                 response = _error(
                     request, 405, "METHOD_NOT_ALLOWED", "Metode tidak diizinkan."
@@ -528,7 +531,7 @@ def api_post_create(request):
     )
 
 
-@_api_endpoint(("GET",), roles=("user", "admin"))
+@_api_endpoint(("GET",), allow_anonymous=True)
 def api_post_list(request):
     pagination, error = _pagination(request)
     if error:
@@ -546,7 +549,7 @@ def api_post_list(request):
             )
         queryset = queryset.filter(challenge_id=parsed_id)
     if mine == "true":
-        queryset = queryset.filter(author=request.user)
+        queryset = queryset.filter(author_id=request.user.pk)
     total = queryset.count()
     offset = (pagination["page"] - 1) * pagination["per_page"]
     page_items = queryset[offset : offset + pagination["per_page"]]

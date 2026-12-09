@@ -91,6 +91,10 @@
             {% for error in form.category.errors %}
             <p role="alert" class="mt-2 flex items-center gap-1.5 px-1 font-sans text-xs font-semibold text-tertiary-700">{% lucide "circle-alert" class="w-3.5 h-3.5 shrink-0" %}{{ error }}</p>
             {% endfor %}
+            <div class="mt-4">
+              {% component "dropdown" id=form.age_category.auto_id name=form.age_category.html_name label="Cocok untuk usia" placeholder="Semua usia" options=form.age_category_options initial_value=form.age_category.value|default:"all" default_label=form.selected_age_category_label / %}
+              <p class="mt-2 px-1 font-sans text-b4 text-neutral-800">Dipakai untuk memilihkan artikel yang pas di Beranda pembaca.</p>
+            </div>
             {% if is_admin and form.category_options %}
             <p class="mt-2 px-1 font-sans text-b4 text-neutral-800">Kategori yang dibutuhkan belum ada? <a href="{% url 'articles:categories' %}" class="font-semibold text-secondary-700 underline hover:text-secondary-900" target="_blank" rel="noopener">Kelola kategori</a></p>
             {% endif %}

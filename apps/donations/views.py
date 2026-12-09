@@ -20,8 +20,8 @@ from .services import (
     campaigns_visible_to,
     create_campaign_with_unique_slug,
     donor_impact,
-    notify_new_donation,
     recent_donors,
+    submit_donation,
     verify_pending_donation,
 )
 
@@ -176,12 +176,7 @@ def donation_create(request, slug):
         request.FILES or None,
     )
     if request.method == "POST" and form.is_valid():
-        donation = form.save(commit=False)
-        donation.campaign = campaign
-        donation.donor = request.user
-        # Do not assign status: the Donation model's PENDING default applies.
-        donation.save()
-        notify_new_donation(donation)
+        submit_donation(form.save(commit=False), campaign=campaign, donor=request.user)
         messages.success(
             request,
             "Donasi berhasil dicatat dan sedang menunggu verifikasi admin.",

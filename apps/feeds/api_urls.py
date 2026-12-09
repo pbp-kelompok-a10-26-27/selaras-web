@@ -1,10 +1,17 @@
 from django.urls import path
+from rest_framework.routers import DefaultRouter
 
 from . import views
+from .api import FeedPostViewSet, FeedTokenLoginView, FeedTokenLogoutView
 
 app_name = "feeds_api"
 
+router = DefaultRouter()
+router.register("feed/posts", FeedPostViewSet, basename="feed-post")
+
 urlpatterns = [
+    path("feed/auth/", FeedTokenLoginView.as_view(), name="feed-token-login"),
+    path("feed/auth/logout/", FeedTokenLogoutView.as_view(), name="feed-token-logout"),
     path("posts", views.api_posts_collection, name="post-list"),
     path("posts/<uuid:post_id>", views.api_post_resource, name="api-post-detail"),
     path(
@@ -45,4 +52,4 @@ urlpatterns = [
         views.api_admin_comment_delete,
         name="admin-comment-delete",
     ),
-]
+] + router.urls
